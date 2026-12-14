@@ -105,7 +105,9 @@ mv /usr/bin/uow.restore /usr/bin/uow
 
 | Device | Hardware | OpenWrt | Adopted as | UniFi | Tested |
 | --- | --- | --- | --- | --- | --- |
-| [Askey SBE1V1K](https://github.com/openwrt/openwrt/blob/main/target/linux/qualcommbe/image/ipq95xx.mk) | Qualcomm IPQ9574, `ath12k`, Wi-Fi 7 | Custom SNAPSHOT, kernel 6.18.66 | U7 Pro (`U7PRO`) | Network 11.1.61 on UDM Pro | [@auzair](https://github.com/auzair) tested two APs with the telemetry modifications. Both reported 4×4 5 and 6 GHz, wireless clients, four Ethernet ports and the OpenWrt RAM total. |
+| [Askey SBE1V1K](https://github.com/openwrt/openwrt/commit/31c49dd07660a8c9a3b8a34f6fb66ec37244c948) | Qualcomm IPQ9570, `ath12k`, Wi-Fi 7 | Custom SNAPSHOT, kernel 6.18.66 | U7 Pro (`U7PRO`) | Network 11.1.61 on UDM Pro | [@auzair](https://github.com/auzair) tested two APs with the telemetry modifications. Both reported 4×4 5 and 6 GHz, wireless clients, four Ethernet ports and the OpenWrt RAM total. |
+
+Both units report `IPQ9570` in `/sys/devices/soc0/machine`. The [OpenWrt device tree](https://github.com/openwrt/openwrt/blob/main/target/linux/qualcommbe/dts/ipq9570-sbe1v1k.dts) uses the shared `qcom,ipq9574` compatibility string.
 
 We ran the read-only `owprobe` from [upstream 0134660](https://github.com/antoniocosta/unifi-openwrt/tree/0134660334713bc78a339292cc9210cb031c2b6f) and this fork on both units. Both probes found the active stations and four ports. Upstream reported `255` for both 6 GHz power limits, called every port gigabit and included an empty 2.4 GHz radio on one unit. This fork reported a 30 dBm upper limit, distinguished the 10 and 2.5 GbE ports and omitted the empty radio. The results describe these two setups.
 
