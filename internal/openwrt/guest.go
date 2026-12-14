@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/antoniocosta/unifi-openwrt/internal/translate"
+	"github.com/auzair/unifi-openwrt-sbe1v1k/internal/translate"
 )
 
 // IfnamesByDevname maps the controller's VAP devnames (wifi0ap5) to the AP's

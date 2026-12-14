@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/antoniocosta/unifi-openwrt/internal/openwrt"
+	"github.com/auzair/unifi-openwrt-sbe1v1k/internal/openwrt"
 )
 
 // RF scan and neighbour list (docs/internals.md). The UniFi's "scan" and

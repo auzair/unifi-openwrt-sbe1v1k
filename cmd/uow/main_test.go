@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/antoniocosta/unifi-openwrt/internal/inform"
+	"github.com/auzair/unifi-openwrt-sbe1v1k/internal/inform"
 )
 
 // After a restart the daemon must start even when the AP cannot resolve

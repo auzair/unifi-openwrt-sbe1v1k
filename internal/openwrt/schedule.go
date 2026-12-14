@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/antoniocosta/unifi-openwrt/internal/translate"
+	"github.com/auzair/unifi-openwrt-sbe1v1k/internal/translate"
 )
 
 // scheduleScript runs every minute from cron on the AP: for each scheduled

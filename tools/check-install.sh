@@ -1,0 +1,62 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Exercise the SSH installer offline with a native build and a disposable AP tree.
+set -eu
+binary=${1:?Native binary required}
+cd "$(dirname "$0")/.."
+fixture=$(mktemp -d)
+trap 'rm -rf "$fixture"' EXIT
+export fixture
+mkdir -p "$fixture/bin" "$fixture/etc/config" "$fixture/etc/init.d" \
+	"$fixture/usr/bin" "$fixture/tmp/sysinfo"
+touch "$fixture/etc/openwrt_release"
+for tool in lldpd lldpctl ethtool iw ubus jsonfilter hexdump; do
+	ln -s /bin/false "$fixture/bin/$tool"
+done
+cat > "$fixture/bin/uci" <<'SH'
+#!/bin/sh
+set -eu
+test "$4" = get
+awk -v option="${5##*.}" '$1 == "option" && $2 == option {print $3}' "$3/unifi-openwrt" | tr -d "'"
+SH
+cat > "$fixture/bin/ssh" <<'SH'
+#!/bin/sh
+set -eu
+test "$1" = root@192.0.2.6
+# Replace the three absolute path prefixes and service actions in the script
+# sent to SSH. stdin is still the installer's real tar stream.
+printf '%s\n' "$2" | sed \
+	-e 's|/etc/|$fixture/etc/|g' -e 's|/usr/bin/|$fixture/usr/bin/|g' \
+	-e 's|/tmp/|$fixture/tmp/|g' \
+	-e 's|"$init" enable$|echo enable >> "$fixture/actions"|' \
+	-e 's|"$init" enabled$|grep -qx enable "$fixture/actions"|' \
+	-e 's|"$init" restart$|echo restart >> "$fixture/actions"|' > "$fixture/remote"
+sh "$fixture/remote"
+SH
+chmod 755 "$fixture/bin/uci" "$fixture/bin/ssh"
+export PATH="$fixture/bin:$PATH"
+example=packaging/files/etc/config/unifi-openwrt
+sed "s/enabled '0'/enabled '1'/" "$example" > "$fixture/test.config"
+install_agent() {
+	sh deploy/install.sh 192.0.2.6 "$1" "$binary" > "$fixture/log" 2>&1
+}
+refuse() {
+	if install_agent "$1"; then echo "Unexpected install of $1" >&2; exit 1; fi
+	grep -Fq "$2" "$fixture/log" || { cat "$fixture/log" >&2; exit 1; }
+}
+echo wrong > "$fixture/tmp/sysinfo/board_name"
+refuse "$fixture/test.config" 'Expected an Askey'
+echo askey,sbe1v1k > "$fixture/tmp/sysinfo/board_name"
+refuse "$example" 'Expected enabled=1'
+test ! -e "$fixture/usr/bin/uow"
+install_agent "$fixture/test.config" || { cat "$fixture/log" >&2; exit 1; }
+refuse "$fixture/test.config" 'Existing service found'
+conf=$fixture/etc/config/unifi-openwrt
+echo '# Local change' >> "$conf"
+cp "$conf" "$fixture/before"
+install_agent --binary-only || { cat "$fixture/log" >&2; exit 1; }
+cmp "$fixture/before" "$conf"
+cmp "$binary" "$fixture/usr/bin/uow"
+cmp "$binary" "$fixture"/tmp/unifi-wrt-prev.*/agent
+test "$(grep -cx restart "$fixture/actions")" = 2
+echo 'Offline install and update checks passed'

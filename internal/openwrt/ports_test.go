@@ -8,6 +8,38 @@ import (
 	"time"
 )
 
+func TestLinkModes(t *testing.T) {
+	for _, tc := range []struct {
+		name, modes, media string
+		caps               int
+	}{
+		{"gigabit", "Supported link modes: 10baseT/Half 10baseT/Full 100baseT/Half 100baseT/Full 1000baseT/Full", "GE", 1048623},
+		{"flex", "Supported link modes: 10baseT/Half 10baseT/Full 100baseT/Half 100baseT/Full 1000baseT/Full 2500baseT/Full", "2P5GE", 1048687},
+		{"askey uplink", "Supported link modes: 100baseT/Full 1000baseT/Full 2500baseT/Full 5000baseT/Full 10000baseT/Full", "10GE", 1049064},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			caps, media := parseLinkModes([]byte(tc.modes))
+			if caps != tc.caps || media != tc.media {
+				t.Fatalf("parseLinkModes = %d %s, want %d %s", caps, media, tc.caps, tc.media)
+			}
+		})
+	}
+}
+
+func TestFrequencyPower(t *testing.T) {
+	if got := parseFrequencyPower([]byte("\t* 6055.0 MHz [21] (30.0 dBm)\n")); got != 30 {
+		t.Fatalf("6 GHz frequency power = %d, want 30", got)
+	}
+}
+
+func TestNoEnabledBSSIsHidden(t *testing.T) {
+	status := []byte(`{"radio0":{"disabled":false,"config":{"band":"6g","channel":"21","htmode":"EHT160"},"interfaces":[{"ifname":"wifi6g"}]},"radio2":{"disabled":false,"config":{"band":"2g","channel":"1","htmode":"EHT20"},"interfaces":[]}}`)
+	devs := parseWirelessStatus(status)
+	if len(devs) != 1 || devs[0].Section != "radio0" {
+		t.Fatalf("active devices = %+v, want radio0 only", devs)
+	}
+}
+
 func TestParseFDB(t *testing.T) {
 	got := parseFDB([]byte("aabbccddeeff 2 0 1234 0\n085566770001 1 1 0 0\n112233445566 3 0 5 1\nbad line\n"))
 	want := []FDBEntry{
@@ -126,6 +158,22 @@ func TestUplinkPortForced(t *testing.T) {
 	s.UplinkName = "wan"
 	if p := s.uplinkPort(); p == nil || p.Name != "wan" {
 		t.Errorf("uplinkPort = %+v, want wan (forced)", p)
+	}
+}
+
+func TestSharedUplinkKeepsGatewayLLDP(t *testing.T) {
+	s := &Snapshot{
+		Gateway: "192.0.2.1", UplinkName: "wan",
+		Ports: []Port{{Name: "wan", MAC: "02:00:00:00:00:01", Up: true}, {Name: "lan1", MAC: "02:00:00:00:00:02", Up: true}},
+		LLDP: []LLDPNeighbor{
+			{Port: "wan", ChassisID: "02:00:00:00:00:10", MgmtIPs: []string{"192.0.2.8"}},
+			{Port: "wan", ChassisID: "02:00:00:00:00:11", MgmtIPs: []string{"192.0.2.1"}},
+			{Port: "lan1", ChassisID: "02:00:00:00:00:12", MgmtIPs: []string{"192.0.2.9"}},
+		},
+	}
+	rows, ok := s.Fields(nil, CfgInfo{}, nil)["lldp_table"].([]map[string]any)
+	if !ok || len(rows) != 2 || rows[0]["chassis_id"] != "02:00:00:00:00:11" || rows[1]["chassis_id"] != "02:00:00:00:00:12" {
+		t.Fatalf("lldp_table = %v", rows)
 	}
 }
 

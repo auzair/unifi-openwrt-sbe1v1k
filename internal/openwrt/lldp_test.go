@@ -23,7 +23,7 @@ const lldpJSON = `{"lldp":{"interface":{"lan1":{"via":"LLDP","rid":"1",
 
 func TestParseLLDP(t *testing.T) {
 	want := LLDPNeighbor{Port: "lan1", ChassisID: "02:00:00:00:00:01", ChassisDes: "A switch", PortID: "Port 5", PortDescr: "Port 5"}
-	if got := parseLLDP([]byte(lldpJSON0)); len(got) != 2 || got[1] != want || got[0].Port != "br-lan" {
+	if got := parseLLDP([]byte(lldpJSON0)); len(got) != 2 || !reflect.DeepEqual(got[1], want) || got[0].Port != "br-lan" {
 		t.Errorf("json0: %+v", got)
 	}
 	if got := parseLLDP([]byte(lldpJSON)); !reflect.DeepEqual(got, []LLDPNeighbor{want}) {

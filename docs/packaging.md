@@ -1,127 +1,29 @@
-## Packages (OpenWrt 25.12+, apk)
+# Packaging the SBE1V1K telemetry service
 
-OpenWrt 25.12 and later use apk-tools 3 and `.apk` packages. There are two ways to
-get a package: Build it from the prebuilt binaries (quick, no SDK), or build it in
-the OpenWrt SDK / add it to a feed.
+The [SSH installer](../README.md#build-and-install-one-ap) is the simplest path. The package option below is for users who build their own OpenWrt packages. It uses the same [disabled configuration](../packaging/files/etc/config/unifi-openwrt) and [procd service](../packaging/files/etc/init.d/unifi-openwrt). The package conflicts with upstream `unifi-openwrt` because both own the same paths. Do not install it over a manual installation.
 
-### Build from the prebuilt binaries
+## Build an APK on Linux
+
+Use Go 1.26 or newer and a Linux host with an apk-tools 3 executable supporting `mkpkg`, such as the host tool from an OpenWrt build tree. Run from the repository root.
 
 ```sh
-tools/build.sh            # cross-compile dist/openwrt/bin/uow-{armv7,aarch64,mipsel,mips,x86_64}
-tools/mkapk.sh --get-apk  # once: fetch a static apk-tools 3 (Alpine) to ~/.local/opt/apk-tools/bin
-tools/mkapk.sh            # packages for common arches, into dist/apk/
-tools/mkapk.sh arm_cortex-a15_neon-vfpv4   # or only the arch(es) you need
+sh tools/build.sh
+APK=/path/to/openwrt/staging_dir/host/bin/apk sh tools/mkapk.sh
 ```
 
-`tools/mkapk.sh` needs an apk-tools 3 that has `mkpkg` (the `apk` on OpenWrt devices
-does not). It looks at `$APK`, then `~/.local/opt/apk-tools/bin/apk`, then `apk` in
-`PATH`. `--get-apk` (x86_64 hosts) downloads Alpine's `apk-tools-static` and checks
-it against the Alpine package index before installing it.
+The result is an unsigned `dist/apk/unifi-openwrt-sbe1v1k_*_aarch64_cortex-a53.apk`. On the AP, check `cat /etc/apk/arch` and `cat /tmp/sysinfo/board_name` first. The expected values are `aarch64_cortex-a53` and `askey,sbe1v1k`. Use your normal trusted package distribution process. Keep the AP's existing Wi-Fi configuration and full wpad package.
 
-apk installs a package only if its arch is listed in the device's `/etc/apk/arch`, so
-there is one package per OpenWrt arch. Find yours with `cat /etc/apk/arch` on the
-device. The packages are small (about 3.5 MB); a single package holding every binary
-would be about 40 MB, too big for most flash. Arches without a matching binary
-(ARMv5/v6, ARM cores without an FPU, mips64, i386) are skipped; use the SDK route for
-those.
-
-Output: `dist/apk/unifi-openwrt_<version>_<arch>.apk`. The version comes from
-`packaging/openwrt/unifi-openwrt/Makefile` (set `VERSION=` to override).
-
-### Install
-
-Copy the package for your arch to the device, then:
+The shipped service starts disabled. Set `inform_url`, `hostname`, `wlan_ids` if needed, and `enabled '1'` in `/etc/config/unifi-openwrt`. Keep `uplink_port 'wan'`. Then run the following on the AP.
 
 ```sh
-apk update
-apk add --allow-untrusted ./unifi-openwrt_*.apk
-```
-
-`--allow-untrusted` is needed because the package is not signed with a key in
-`/etc/apk/keys`. apk installs the dependencies (`hostapd-utils`, `kmod-nft-bridge`, `kmod-veth`,
-`iw`, `nftables`) from the OpenWrt repositories, so run `apk update` first.
-
-After installing, the service is installed but does nothing: `option enabled '0'` in
-`/etc/config/unifi-openwrt` is the default. To see which UniFi models suit the AP, run:
-
-```sh
-uow -ap local -mac "$(cat /sys/class/net/br-lan/address)" -suggest
-```
-
-Then turn it on:
-
-```sh
-uci set unifi-openwrt.main.model='<code from the list>'
-uci set unifi-openwrt.main.inform_url='http://192.168.1.1:8080/inform'   # your controller
-uci set unifi-openwrt.main.enabled='1'; uci commit unifi-openwrt
+/etc/init.d/unifi-openwrt enable
 /etc/init.d/unifi-openwrt start
 ```
 
-and click Adopt in the UniFi controller. Logs: `logread -e uow`.
+The package marks the service configuration for preservation and includes `/etc/unifi-openwrt/` in the upgrade keep list. Treat backups of this directory as sensitive. Upgrading a running installation can restart the telemetry daemon.
 
-A full hostapd is recommended (802.11k/v, runtime deny list), but the
-package does not require one. Every wpad/hostapd variant, basic or full, provides the
-same virtual names, so a dependency could only name one concrete variant. That would
-choose the TLS library for you and would conflict with the `wpad-basic-*` that images
-ship. If a basic variant is installed, the install script says so. To swap it (Wi-Fi
-restarts, so do this over a cable). Removing the basic package stops the `wpad`
-service, so enable and start it again after:
+## Build with an OpenWrt SDK
 
-```sh
-apk del wpad-basic-mbedtls && apk add wpad-mbedtls
-/etc/init.d/wpad enable && /etc/init.d/wpad start
-```
+The [package recipe](../packaging/openwrt/unifi-openwrt-sbe1v1k/Makefile) targets `qualcommbe/ipq95xx`. Use the matching SDK with the packages feed and its Go toolchain. Point `UOW_SRC_DIR` at this checkout if the feed symlink does not resolve to the source root.
 
-Optional extras: `usteer` (band steering), `alsa-utils` (Locate beep), `snmpd`.
-
-The package keeps `/etc/config/unifi-openwrt` as a conffile. It adds
-`/etc/unifi-openwrt/` (adoption state, including the device key) to sysupgrade's keep
-list, so an upgraded AP stays adopted.
-
-### Upgrade and remove
-
-```sh
-apk add --allow-untrusted ./unifi-openwrt_<newer>.apk   # upgrade; a running daemon restarts
-apk del unifi-openwrt                                    # stops and disables the service
-rm -rf /etc/unifi-openwrt                                # optional: forget the adoption state
-```
-
-Removing the package leaves the Wi-Fi settings the controller applied in
-`/etc/config/wireless` as they are. Forget the device in the UniFi controller too.
-
-If unifi-openwrt was installed earlier with `dist/openwrt/install.sh`, the package
-takes over `/usr/bin/uow` and `/etc/init.d/unifi-openwrt`. apk protects files under
-`/etc`, so an existing `/etc/config/unifi-openwrt` that differs from the packaged one is
-kept, and the package's version is saved next to it as `.apk-new`.
-
-### OpenWrt SDK or feed
-
-`packaging/openwrt/unifi-openwrt/Makefile` is a standard OpenWrt package Makefile
-(`golang-package.mk` from the packages feed; needs golang 1.26, which the
-openwrt-25.12 packages feed has). It builds `cmd/uow` for the SDK's target, with the
-right `GOARM`/`GOMIPS` for every arch, and makes a signed package when the SDK or
-buildroot has signing keys. In the SDK:
-
-```sh
-echo "src-link unifi_openwrt $PWD/../unifi-openwrt/packaging/openwrt" >> feeds.conf.default
-./scripts/feeds update packages unifi_openwrt
-./scripts/feeds install unifi-openwrt
-make defconfig
-make package/unifi-openwrt/compile V=s
-# result: bin/packages/<arch>/unifi_openwrt/unifi-openwrt-<version>.apk
-```
-
-By default the Makefile builds the source tree it sits in. Set `UOW_SRC_DIR=` to build
-another checkout. For a published feed, switch to the commented `PKG_SOURCE_*` lines.
-Its dependencies are `hostapd-utils`, `kmod-nft-bridge` and `kmod-veth`. `iw` and `nftables` come
-with default images and are left out, because Kconfig cannot express "iw or iw-full".
-
-## Tested
-
-On one device only (OpenWrt 25.12, `arm_cortex-a15_neon-vfpv4`, apk-tools 3.0.5):
-Installing over an install.sh setup (apk takes over `/usr/bin/uow` and the init script,
-the existing `/etc/config/unifi-openwrt` is kept and the package default lands in
-`unifi-openwrt.apk-new`, the running daemon restarts), `apk del` (service stopped and
-disabled, config and `/etc/unifi-openwrt` kept) and reinstalling (service enabled and
-started again, adoption kept). The other architectures are built the same way but untested.
-The SDK/feed Makefile has not been built yet.
+The host APK build was checked with apk-tools 3.0.5. A full SDK build, package installation, migration and firmware upgrade remain unverified.

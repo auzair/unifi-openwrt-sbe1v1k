@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/antoniocosta/unifi-openwrt/internal/inform"
+	"github.com/auzair/unifi-openwrt-sbe1v1k/internal/inform"
 )
 
 const newKey = "a066a066a066a066a066a066a066a066"

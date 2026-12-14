@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/antoniocosta/unifi-openwrt/internal/ftrelay"
-	"github.com/antoniocosta/unifi-openwrt/internal/openwrt"
+	"github.com/auzair/unifi-openwrt-sbe1v1k/internal/ftrelay"
+	"github.com/auzair/unifi-openwrt-sbe1v1k/internal/openwrt"
 )
 
 // 802.11r with UniFi APs: see internal/ftrelay.

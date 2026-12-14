@@ -1,4 +1,20 @@
-# Internals
+# SBE1V1K telemetry
+
+The [service](../packaging/files/etc/init.d/unifi-openwrt) checks the OpenWrt board ID and starts `uow` with `-ap local`, `-telemetry-only`, `-profile-caps` and `-ft-relay=false`. The agent identifies the AP by its own `br-lan` MAC and stores adoption state in a private directory. The default `U7PRO` compatibility profile lets UniFi display an adopted AP while OpenWrt continues to manage it.
+
+| Stage | Input | Output |
+| --- | --- | --- |
+| [Collection](../internal/openwrt/collect.go) | `ubus call network.wireless status`, `iwinfo`, `hostapd.<interface> get_clients`, `iw phy` and `iw dev … survey dump` | Active radios by Wi-Fi device, station counters, antenna masks, power and channel utilization. Multiple bands can share one physical radio device on ath12k. |
+| [Port collection](../internal/openwrt/collect.go) | `/sys/class/net`, `ethtool` and `br-lan/brforward` | Current speed, supported Ethernet modes, byte counters and the bridge forwarding database. |
+| [LLDP](../internal/openwrt/lldp.go) | `lldpctl -f json0` and the default route | Chassis and port information. A shared WAN is filtered by gateway management IP. |
+| [Report mapping](../internal/openwrt/unifi.go) | Current and previous observations, model capabilities and WLAN IDs | `port_table`, `if_table`, `lldp_table`, `radio_table`, `radio_table_stats`, `vap_table[].sta_table[]` and system readings. Explicit SSID mappings take precedence over saved WLAN IDs. |
+| [Session](../internal/device/session.go) | Measured fields and the agent's adoption state | Serialized reports. Simulator statistics are used only when there is no live collector. |
+
+The model limits wired-client placement. A MAC learned on a LAN port can appear in `mac_table` and the controller's `last_connection` while the topology shows its parent as the upstream gateway. Ethernet byte counters are cumulative. Neither LLDP nor those counters directly instruct the browser to animate a link.
+
+## Upstream technical reference
+
+The remaining notes describe the original project. Its configuration translation, management commands, portal, mesh and roaming relay are inactive in the SBE1V1K service. Use the [fork README](../README.md) for installation and supported behavior.
 
 How unifi-openwrt works, for contributors. Everything here was worked out against
 UniFi Network 10.6 and UAP firmware 6.8.2; other versions may differ.

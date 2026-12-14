@@ -1,8 +1,29 @@
 # Build output
 dist/
+*.local.config
+.DS_Store
 
 # Runtime state, keys, controller backups and secrets
 /state/
+uow-state/
+uow-telemetry-state/
+state.json
+state.json.tmp
+unhandled.json
+system_cfg.txt
+system_cfg.history/
+ap_ed25519
+ap_known_hosts
+*.pem
+*.key
+unifi_api_key
+.env
+.env.*
 *.unf
+*.tgz
+*.tar.*
 .secrets
 *.pass
+*.pcap
+*.pcapng
+*.hex

@@ -17,6 +17,7 @@ type LLDPNeighbor struct {
 	Port                  string // local interface (lan1, wan, ...)
 	ChassisID, ChassisDes string
 	PortID, PortDescr     string
+	MgmtIPs               []string
 }
 
 // parseLLDP reads "lldpctl -f json0" (every element a list, values under
@@ -36,6 +37,11 @@ func parseLLDP(b []byte) []LLDPNeighbor {
 				for _, c := range lldpList(ifc["chassis"]) {
 					for _, ch := range lldpNamed(c, "id", "descr") {
 						n.ChassisID, n.ChassisDes = lldpStr(ch["id"]), lldpStr(ch["descr"])
+						for _, m := range lldpList(ch["mgmt-ip"]) {
+							if ip := lldpStr(m); ip != "" {
+								n.MgmtIPs = append(n.MgmtIPs, ip)
+							}
+						}
 					}
 				}
 				for _, p := range lldpList(ifc["port"]) {

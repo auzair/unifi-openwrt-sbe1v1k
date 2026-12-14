@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/antoniocosta/unifi-openwrt/internal/translate"
+	"github.com/auzair/unifi-openwrt-sbe1v1k/internal/translate"
 )
 
 func TestLiveACL(t *testing.T) {

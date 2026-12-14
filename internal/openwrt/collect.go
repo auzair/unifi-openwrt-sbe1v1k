@@ -123,7 +123,10 @@ echo "=== arp"; cat /proc/net/arp
 for i in $(ubus call iwinfo devices | jsonfilter -e '@.devices[*]'); do
   case $i in uowscan*) continue;; esac
   p=$(cat /sys/class/net/$i/phy80211/name 2>/dev/null)
-  echo "=== iface $i $p"; ubus call iwinfo info "{\"device\":\"$i\"}"
+  info=$(ubus call iwinfo info "{\"device\":\"$i\"}")
+  echo "=== iface $i $p"; echo "$info"
+  freq=$(echo "$info" | jsonfilter -e '@.frequency' 2>/dev/null)
+  echo "=== freqpower $i"; [ -n "$freq" ] && iw phy $p info 2>/dev/null | grep -F "* $freq.0 MHz [" | head -1
   echo "=== assoc $i"; ubus call iwinfo assoclist "{\"device\":\"$i\"}"
   echo "=== hostapd $i"; ubus call hostapd.$i get_clients 2>/dev/null
   echo "=== txpw $i"; ubus call iwinfo txpowerlist "{\"device\":\"$i\"}"
@@ -142,6 +145,7 @@ for e in $(ls /sys/class/net); do
   for f in rx_bytes tx_bytes rx_packets tx_packets; do printf '%s=%s\n' $f $(cat /sys/class/net/$e/statistics/$f); done
   b=$(readlink /sys/class/net/$e/brport/bridge 2>/dev/null)
   [ "${b##*/}" = br-lan ] && printf 'brport=%s\n' $(cat /sys/class/net/$e/brport/port_no)
+  echo "=== linkmodes $e"; ethtool $e 2>/dev/null | sed -n '/Supported link modes:/,/Supported pause frame use:/p'
 done
 echo "=== fdb"; hexdump -v -e '6/1 "%02x" 1/1 " %u" 1/1 " %u" 1/4 " %u" 1/1 " %u" 3/1 "" "\n"' /sys/class/net/br-lan/brforward 2>/dev/null
 echo "=== lldp"; lldpctl -f json0 2>/dev/null || true
@@ -193,25 +197,25 @@ type FDBEntry struct {
 }
 
 type Radio struct {
-	Iface, Phy  string
-	Section     string // UCI wifi-device (radio0, ...) from network.wireless status
-	Mode        string // iwinfo mode: "Master" (AP), "Client" (STA: mesh uplink), ...
-	Band        string // "ng" (2.4 GHz) or "na" (5 GHz)
-	SSID, BSSID string
-	Channel     int
-	Width       int // MHz
-	TxPower     int
-	TxMin       int
-	TxMax       int
-	Noise       int
-	NSS         int
-	HWName      string
-	Encryption  string
-	VHT, HE     bool // hardware supports 802.11ac / ax
-	W160        bool // hardware supports 160 MHz (iwinfo htmodes)
-	Survey      Survey
-	Stats       map[string]int64
-	Stations    []Station
+	Iface, Phy   string
+	Section      string // UCI wifi-device (radio0, ...) from network.wireless status
+	Mode         string // iwinfo mode: "Master" (AP), "Client" (STA: mesh uplink), ...
+	Band         string // "ng" (2.4 GHz), "na" (5 GHz) or "6e" (6 GHz)
+	SSID, BSSID  string
+	Channel      int
+	Width        int // MHz
+	TxPower      int
+	TxMin        int
+	TxMax        int
+	Noise        int
+	NSS          int
+	HWName       string
+	Encryption   string
+	VHT, HE, EHT bool // hardware supports 802.11ac / ax / be
+	W160         bool // hardware supports 160 MHz (iwinfo htmodes)
+	Survey       Survey
+	Stats        map[string]int64
+	Stations     []Station
 	// VAPs: on a phy-level Radio, one entry per AP interface on that radio
 	// (each carries its own SSID, BSSID, Stats, Stations).
 	VAPs []Radio
@@ -232,21 +236,75 @@ type Station struct {
 	RxPackets, TxPackets int64
 	RxRate, TxRate       int // kbit/s
 	TxRetries, TxFailed  int64
-	// HT, VHT, HE: 802.11n/ac/ax as hostapd negotiated them at association
+	// HT, VHT, HE, EHT: 802.11n/ac/ax/be as hostapd negotiated them at association
 	// or as the current rates show them, whichever says yes
-	HT, VHT, HE bool
-	MHz         int
-	NSS         int // spatial streams of the current rates (the more of rx/tx), 0 = legacy rates
-	TxMCS       int // MCS index of the tx rate, -1 = a legacy rate
+	HT, VHT, HE, EHT bool
+	MHz              int
+	NSS              int // spatial streams of the current rates (the more of rx/tx), 0 = legacy rates
+	TxMCS            int // MCS index of the tx rate, -1 = a legacy rate
 }
 
 type Port struct {
 	Name, MAC        string
 	Speed            int
+	SpeedCaps        int    // UniFi speed bitmap, from ethtool Supported link modes
+	Media            string // GE, 2P5GE, or 10GE from the highest supported mode
 	FullDuplex, Up   bool
 	RxBytes, TxBytes int64
 	RxPkts, TxPkts   int64
 	BridgePort       int // port number in br-lan, 0 = not a br-lan member
+}
+
+// parseLinkModes translates ethtool's supported Ethernet modes into the
+// bitmap and media names used by a UniFi port_table row. The bits match the
+// controller's saved GE, 2P5GE, and SFP+ rows; media describes the copper
+// jack rather than its current negotiated speed.
+func parseLinkModes(b []byte) (int, string) {
+	if len(b) == 0 {
+		return 1048623, "GE" // ethtool unavailable: conservative 1 GbE fallback
+	}
+	modes := string(b)
+	caps, media := 1<<20, "GE"
+	for _, entry := range []struct {
+		name string
+		bit  int
+	}{
+		{"10baseT/Half", 1}, {"10baseT/Full", 2},
+		{"100baseT/Half", 4}, {"100baseT/Full", 8},
+		{"1000baseT/Half", 16}, {"1000baseT/Full", 32},
+		{"2500baseT/Full", 64}, {"5000baseT/Full", 128},
+		{"10000baseT/Full", 256},
+	} {
+		if strings.Contains(modes, entry.name) {
+			caps |= entry.bit
+		}
+	}
+	if caps&(64|128|256) != 0 {
+		media = "2P5GE"
+	}
+	if caps&256 != 0 {
+		media = "10GE"
+	}
+	return caps, media
+}
+
+// parseFrequencyPower reads the current frequency's regulatory maximum from
+// iw phy. This is the fallback when iwinfo's 6 GHz txpowerlist is only 255.
+func parseFrequencyPower(b []byte) int {
+	s := string(b)
+	end := strings.Index(s, " dBm)")
+	if end < 0 {
+		return 0
+	}
+	start := strings.LastIndex(s[:end], "(")
+	if start < 0 {
+		return 0
+	}
+	n := int(atoi(strings.SplitN(s[start+1:end], ".", 2)[0]))
+	if n > 0 && n <= 40 {
+		return n
+	}
+	return 0
 }
 
 // sortVAPs puts a radio's AP interfaces before its uplink (client)
@@ -349,6 +407,7 @@ func Parse(out []byte, now time.Time) (*Snapshot, error) {
 			kv := keyvals(secs.get(name))
 			p := Port{Name: f[1], MAC: kv["mac"], Up: kv["oper"] == "up", FullDuplex: kv["duplex"] == "full"}
 			p.Speed = int(atoi(kv["speed"]))
+			p.SpeedCaps, p.Media = parseLinkModes(secs.get("linkmodes " + f[1]))
 			p.RxBytes, p.TxBytes = atoi(kv["rx_bytes"]), atoi(kv["tx_bytes"])
 			p.RxPkts, p.TxPkts = atoi(kv["rx_packets"]), atoi(kv["tx_packets"])
 			if n, err := strconv.ParseInt(kv["brport"], 0, 32); err == nil {
@@ -446,7 +505,9 @@ func parseWirelessStatus(b []byte) []wifiDevice {
 	var out []wifiDevice
 	for sec, r := range st {
 		band := name[r.Config.Band]
-		if r.Disabled || band == "" {
+		// A wifi-device can report up on a shared wiphy while every BSS
+		// attached to it is disabled in UCI. It has no interface to report.
+		if r.Disabled || band == "" || len(r.Interfaces) == 0 {
 			continue
 		}
 		d := wifiDevice{Section: sec, Band: band, Channel: int(atoi(r.Config.Channel)), Width: 20}
@@ -613,6 +674,7 @@ func parseRadio(iface, phy string, secs *secMap) (Radio, error) {
 	for _, m := range info.HWModes {
 		r.VHT = r.VHT || m == "ac"
 		r.HE = r.HE || m == "ax"
+		r.EHT = r.EHT || m == "be"
 	}
 	for _, m := range info.HTModes {
 		r.W160 = r.W160 || strings.HasSuffix(m, "160")
@@ -622,7 +684,26 @@ func parseRadio(iface, phy string, secs *secMap) (Radio, error) {
 		Results []struct{ Dbm int } `json:"results"`
 	}
 	if json.Unmarshal(secs.get("txpw "+iface), &tp) == nil && len(tp.Results) > 0 {
-		r.TxMin, r.TxMax = tp.Results[0].Dbm, tp.Results[len(tp.Results)-1].Dbm
+		for _, power := range tp.Results {
+			// Some ath12k 6 GHz builds return only 255, a sentinel rather
+			// than a usable dBm limit. The current iwinfo power is still real.
+			if power.Dbm < 0 || power.Dbm > 40 {
+				continue
+			}
+			if r.TxMax == 0 || power.Dbm < r.TxMin {
+				r.TxMin = power.Dbm
+			}
+			if power.Dbm > r.TxMax {
+				r.TxMax = power.Dbm
+			}
+		}
+	}
+	if r.TxMax == 0 {
+		if maxPower := parseFrequencyPower(secs.get("freqpower " + iface)); maxPower > 0 {
+			r.TxMax = maxPower
+		} else if r.TxPower > 0 {
+			r.TxMax = r.TxPower
+		}
 	}
 	r.NSS = 1
 	if f := strings.Fields(string(secs.get("ant " + iface))); len(f) >= 4 {
@@ -670,7 +751,7 @@ func parseRadio(iface, phy string, secs *secMap) (Radio, error) {
 	// hostapd's flags per client, by lower-case MAC (no output for a STA
 	// interface: it has no hostapd object)
 	var hc struct {
-		Clients map[string]struct{ HT, VHT, HE bool } `json:"clients"`
+		Clients map[string]struct{ HT, VHT, HE, EHT bool } `json:"clients"`
 	}
 	_ = json.Unmarshal(secs.get("hostapd "+iface), &hc)
 	for _, a := range al.Results {
@@ -679,7 +760,7 @@ func parseRadio(iface, phy string, secs *secMap) (Radio, error) {
 			Inactive: a.Inactive, Connected: a.Connected, Authorized: a.Authorized,
 			RxBytes: a.Rx.Bytes, TxBytes: a.Tx.Bytes, RxPackets: a.Rx.Packets, TxPackets: a.Tx.Packets,
 			RxRate: a.Rx.Rate, TxRate: a.Tx.Rate, TxRetries: a.Tx.Retries, TxFailed: a.Tx.Failed,
-			HT: a.Rx.HT || a.Tx.HT, VHT: a.Rx.VHT || a.Tx.VHT, HE: a.Rx.HE || a.Tx.HE, MHz: max(a.Rx.MHz, a.Tx.MHz), // rx alone is 20 after a legacy-rate keep-alive
+			HT: a.Rx.HT || a.Tx.HT, VHT: a.Rx.VHT || a.Tx.VHT, HE: a.Rx.HE || a.Tx.HE, EHT: a.Rx.EHT || a.Tx.EHT, MHz: max(a.Rx.MHz, a.Tx.MHz), // rx alone is 20 after a legacy-rate keep-alive
 			NSS: max(a.Rx.streams(), a.Tx.streams()), TxMCS: a.Tx.mcs(),
 		}
 		// the rates show what the last frames used (a Wi-Fi 4 client's
@@ -687,7 +768,7 @@ func parseRadio(iface, phy string, secs *secMap) (Radio, error) {
 		// Either one saying yes counts: a hostapd that does not report a
 		// flag must not take away what the rates show.
 		if c, ok := hc.Clients[st.MAC]; ok {
-			st.HT, st.VHT, st.HE = st.HT || c.HT, st.VHT || c.VHT, st.HE || c.HE
+			st.HT, st.VHT, st.HE, st.EHT = st.HT || c.HT, st.VHT || c.VHT, st.HE || c.HE, st.EHT || c.EHT
 		}
 		r.Stations = append(r.Stations, st)
 	}

@@ -13,7 +13,7 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/antoniocosta/unifi-openwrt/internal/openwrt"
+	"github.com/auzair/unifi-openwrt-sbe1v1k/internal/openwrt"
 )
 
 func main() {

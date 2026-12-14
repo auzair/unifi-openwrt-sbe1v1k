@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-// uow is the unifi-openwrt daemon: it makes an OpenWrt access point adopt
-// into a UniFi controller as a UniFi AP model (-model, default U7PG2), reports
-// the AP's radios, clients and stats in the model's inform format, and
-// applies the controller's settings to OpenWrt (-apply; log-only otherwise).
+// uow is the unifi-wrt telemetry daemon: it makes an OpenWrt access point
+// adopt into a UniFi controller as a UniFi AP model and reports the AP's
+// radios, clients and stats in the model's inform format. This fork rejects
+// -apply and requires -telemetry-only for a real OpenWrt AP.
 // It normally runs on the AP itself (-ap local, see /etc/init.d/unifi-openwrt);
 // without -ap it runs a made-up device for protocol testing.
 //
 // Safety:
-//   - every apply is checked and rolled back automatically if the Wi-Fi does
-//     not come up or the daemon cannot confirm it;
+//   - controller configuration is kept in private agent state, never applied
+//     to OpenWrt by this build;
 //   - Ubiquiti firmware upgrades are answered but never downloaded or applied;
 //   - a made-up device uses only a locally administered MAC (02:...);
 //   - optional read-only UniFi health check (GET) every -health-every;
@@ -25,7 +25,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"github.com/antoniocosta/unifi-openwrt/internal/models"
+	"github.com/auzair/unifi-openwrt-sbe1v1k/internal/models"
 	"io"
 	"log"
 	"net"
@@ -44,11 +44,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/antoniocosta/unifi-openwrt/internal/device"
-	"github.com/antoniocosta/unifi-openwrt/internal/inform"
-	"github.com/antoniocosta/unifi-openwrt/internal/openwrt"
-	"github.com/antoniocosta/unifi-openwrt/internal/translate"
-	"github.com/antoniocosta/unifi-openwrt/internal/unifiapi"
+	"github.com/auzair/unifi-openwrt-sbe1v1k/internal/device"
+	"github.com/auzair/unifi-openwrt-sbe1v1k/internal/inform"
+	"github.com/auzair/unifi-openwrt-sbe1v1k/internal/openwrt"
+	"github.com/auzair/unifi-openwrt-sbe1v1k/internal/translate"
+	"github.com/auzair/unifi-openwrt-sbe1v1k/internal/unifiapi"
 )
 
 func main() {
@@ -68,21 +68,47 @@ func main() {
 	flag.StringVar(&portalListen, "portal-listen", "", "guest portal redirect endpoint (UniFi APs: :8882); empty = off")
 	flag.StringVar(&ledIdle, "led-idle", "", "idle LED effect instead of steady blue: \"rainbow\" (RGB LED rings, daemon on the AP); empty = blue like the UniFi model")
 	informEvery := flag.Duration("inform-every", 0, "inform at least this often (0 = the controller's interval, 10 s); 2s makes the panel's live bars move")
-	modelCode := flag.String("model", "U7PG2", "UniFi model to be adopted as (see -models / -suggest)")
+	modelCode := flag.String("model", "U7PRO", "UniFi model to be adopted as (see -models / -suggest)")
 	listModels := flag.Bool("models", false, "list the UniFi AP models and exit")
 	suggest := flag.Bool("suggest", false, "suggest the closest UniFi model for the AP (-ap) and exit")
 	profileCaps := flag.Bool("profile-caps", false, "report the real U7PG2's capability words (wifi/fw/radio caps); the translator clamps what the AP can't do")
-	apply := flag.Bool("apply", false, "apply the controller's wireless settings to the AP (with automatic rollback); default log-only")
+	wlanIDs := flag.String("wlan-ids", "", "map existing SSIDs to controller short IDs for telemetry, e.g. SSID=2")
+	apply := flag.Bool("apply", false, "unsupported in this telemetry-only build")
+	telemetryOnly := flag.Bool("telemetry-only", false, "report AP telemetry without changing OpenWrt configuration or runtime state")
 	stopOnReset := flag.Bool("stop-on-reset", true, "exit after a setdefault (device removed) instead of going pending again")
 	flag.BoolVar(&locateBeepOn, "locate-beep", true, "beep on Locate (APs with a speaker)")
 	stateDir := flag.String("state", "uow-state", "state directory (created mode 700)")
 	healthEvery := flag.Duration("health-every", time.Minute, "health check period")
 	sshListen := flag.String("ssh-listen", ":2222", "fake device SSH (adoption only); empty = off")
 	dump := flag.String("dump", "", "write what the daemon reads from the AP to this file, with MAC and IP addresses, SSIDs and names replaced, and exit (to attach to a bug report; \"-\" = standard output)")
-	ftOn := flag.Bool("ft-relay", true, "relay 802.11r key exchange and roam announcements between this AP and UniFi APs (daemon on the AP, kernel veth driver)")
+	ftOn := flag.Bool("ft-relay", false, "relay 802.11r key exchange and roam announcements between this AP and UniFi APs (daemon on the AP, kernel veth driver)")
 	ftVerbose := flag.Bool("ft-verbose", false, "log every relayed 802.11r frame and roam announcement")
 	maxErrors := flag.Int("max-errors", 0, "stop after this many bad answers in a row (0 = never: keep trying, up to a minute apart)")
 	flag.Parse()
+	if *apply {
+		log.Fatal("this unifi-wrt build does not apply UniFi settings to OpenWrt")
+	}
+	if *apAddr != "" && !*telemetryOnly {
+		log.Fatal("reporting a real OpenWrt AP requires -telemetry-only")
+	}
+	if *ftOn {
+		log.Fatal("this telemetry build does not run the FT relay")
+	}
+	if portalListen != "" || meshUplink {
+		log.Fatal("-telemetry-only cannot start a guest portal or mesh uplink")
+	}
+	forcedWLANIDs := map[string]string{}
+	for _, entry := range strings.Split(*wlanIDs, ",") {
+		if entry == "" {
+			continue
+		}
+		ssid, id, ok := strings.Cut(entry, "=")
+		n, err := strconv.Atoi(id)
+		if !ok || ssid == "" || err != nil || n < 1 {
+			log.Fatal("bad -wlan-ids mapping, expected SSID=positive-number")
+		}
+		forcedWLANIDs[ssid] = id
+	}
 	if h, _, err := net.SplitHostPort(*apAddr); err == nil {
 		apHost = h
 	}
@@ -158,7 +184,7 @@ func main() {
 		}
 		log.Printf("AP: %q %s, %s, ip %s, %d radios", snap.Model, snap.Release, snap.MAC, snap.IP, len(snap.Radios))
 		for _, r := range snap.OffRadios {
-			log.Printf("radio %s is switched off in OpenWrt: left alone and not shown in the UniFi (to hand it over: uci set wireless.%s.disabled=0; uci commit wireless; wifi; then restart unifi-openwrt)", r, r)
+			log.Printf("omitting disabled OpenWrt radio %s from telemetry", r)
 		}
 		if len(snap.Radios) == 0 && len(snap.OffRadios) == 0 {
 			log.Printf("no Wi-Fi radio found: the UniFi will show this AP without radios (is a Wi-Fi driver installed, and rpcd-mod-iwinfo?)")
@@ -207,7 +233,7 @@ func main() {
 			log.Fatal(err)
 		}
 	}
-	if *apAddr == "local" { // the daemon runs on the AP: logread is ours
+	if *apAddr == "local" && !*telemetryOnly { // log forwarding is outside telemetry-only mode
 		go syslogForwarder(x, *stateDir)
 	}
 	if portalListen != "" {
@@ -254,15 +280,20 @@ func main() {
 			s.UplinkName, s.RearUplink = *uplinkName, model.RearUplinkPort()
 			cfg, _ := os.ReadFile(filepath.Join(*stateDir, "system_cfg.txt"))
 			info := openwrt.InfoFromCfg(string(cfg))
+			for ssid, id := range forcedWLANIDs {
+				info.IDs[ssid] = id
+			}
 			info.Authorized = map[string]bool{}
 			for m, end := range x.S.Guests {
 				if time.Now().Unix() < end {
 					info.Authorized[m] = true
 				}
 			}
-			shapeReconcile(ap, s)
-			minRSSIKick(ap, s)
-			roamAssist(ap, s)
+			if !*telemetryOnly {
+				shapeReconcile(ap, s)
+				minRSSIKick(ap, s)
+				roamAssist(ap, s)
+			}
 			f := s.Fields(prev, info, radioCaps)
 			scans.fields(f, s, info)
 			prev = s
@@ -329,7 +360,7 @@ func main() {
 	lastHealth := time.Now()
 	x.RestoreFromMgmtCfg()
 	ledCfgPath = filepath.Join(*stateDir, "system_cfg.txt")
-	if ap != nil {
+	if ap != nil && !*telemetryOnly {
 		ledUpdate(ap, x) // flashing white until the controller answers
 	}
 	if ap != nil && *apply && *ftOn && *apAddr == "local" {
@@ -340,7 +371,7 @@ func main() {
 	if ap != nil && *apply {
 		loadACS(filepath.Join(*stateDir, "auto_channel.json"))
 	}
-	if ap != nil {
+	if ap != nil && !*telemetryOnly {
 		if _, err := os.Stat(filepath.Join(*stateDir, "system_cfg.txt")); err == nil {
 			syncAP(ap, filepath.Join(*stateDir, "system_cfg.txt"), *apply, api, base, x.S.InformURL, x.S.Blocked)
 		}
@@ -368,7 +399,7 @@ func main() {
 		cfgBefore := x.S.CfgVersion
 		liveInformURL.Store(x.S.InformURL)
 		next, ok := informOnce(x, client, statePath)
-		if ap != nil && time.Since(lastFT) >= 15*time.Second {
+		if ap != nil && !*telemetryOnly && time.Since(lastFT) >= 15*time.Second {
 			lastFT = time.Now()
 			if updateFTPeers(scans.siblingFT()) {
 				log.Printf("FT: the other APs of a WLAN offer fast roaming for other key types than this AP: planning again")
@@ -389,21 +420,21 @@ func main() {
 		if ok && !ledStarted {
 			ledStarted = true
 		}
-		if ap != nil {
+		if ap != nil && !*telemetryOnly {
 			for _, a := range next.Actions {
 				runAction(ap, x, a)
 			}
 		}
-		if ap != nil && x.S.CfgVersion != cfgBefore {
+		if ap != nil && !*telemetryOnly && x.S.CfgVersion != cfgBefore {
 			syncAP(ap, filepath.Join(*stateDir, "system_cfg.txt"), *apply, api, base, x.S.InformURL, x.S.Blocked)
 			lastBan = time.Time{} // a wifi reload drops hostapd's bans
 			scans.rrmSoon()       // ... and its neighbour lists
 		}
-		if ap != nil {
+		if ap != nil && !*telemetryOnly {
 			ledUpdate(ap, x)
 			scans.background(ap)
 		}
-		if ap != nil && len(x.S.Blocked) > 0 && time.Since(lastBan) >= openwrt.BanTime/3 {
+		if ap != nil && !*telemetryOnly && len(x.S.Blocked) > 0 && time.Since(lastBan) >= openwrt.BanTime/3 {
 			if err := ap.EnforceBlocked(x.S.Blocked); err != nil {
 				log.Printf("blocked clients: %v", err)
 			} else {

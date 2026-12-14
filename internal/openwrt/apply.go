@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/antoniocosta/unifi-openwrt/internal/translate"
+	"github.com/auzair/unifi-openwrt-sbe1v1k/internal/translate"
 )
 
 // RunStdin runs a command with the given stdin (used so secrets travel in

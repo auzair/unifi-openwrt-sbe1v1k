@@ -1,4 +1,4 @@
-module github.com/antoniocosta/unifi-openwrt
+module github.com/auzair/unifi-openwrt-sbe1v1k
 
 go 1.26.0
 

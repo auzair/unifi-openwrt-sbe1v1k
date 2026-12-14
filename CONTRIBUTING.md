@@ -1,4 +1,6 @@
-# Contributing
+# Contributing to the SBE1V1K fork
+
+Keep the service telemetry-only. Run `sh tools/check.sh` on Linux. Include a synthetic regression test for changes to the report, port mapping or service behavior. The following general guidance comes from the upstream project.
 
 Issues and pull requests are welcome. The project has been tested on a few
 devices only, so a report from another device helps as much as code.
@@ -27,15 +29,13 @@ say so. It goes into the release notes.
 
 ## Reporting a device
 
-Tested on a device that is not in the README's table? Add a row, or open an
-issue with the same facts. All six cells are needed:
+For hardware reports, include the board revision and these six details.
 
 ```md
-| [Device name](link to its OpenWrt page) | SoC (`driver`), Wi-Fi generation | OpenWrt version | UniFi model (`CODE`) | Network version on which console | By [@you](https://github.com/you): What you tested |
+| Device and OpenWrt link | SoC, driver and Wi-Fi generation | OpenWrt version | UniFi model code | Network version and console | Tester and results |
 ```
 
-- **Adopted as**: The model you set with `-model` (UCI `model`), for example
-  UAP-AC-Pro (`U7PG2`).
+- **Adopted as** means the model you set with `-model` (UCI `model`). This fork defaults to `U7PRO`.
 - **UniFi**: The Network application's version and the console it runs on,
   for example "Network 10.6.109 on a UCG Ultra".
 - **Tested**: Only what you ran yourself, and what did not work.
@@ -43,7 +43,7 @@ issue with the same facts. All six cells are needed:
 ## Reporting a problem
 
 Say which device, OpenWrt version, model (`-model`) and controller version,
-and attach `logread -e uow`. The daemon never logs keys or passphrases.
+and describe any relevant messages from `logread -e unifi-openwrt`. Remove identifying details and secrets first.
 
 A dump of what the daemon reads from your AP helps even more, because it
 becomes a test case for your device:

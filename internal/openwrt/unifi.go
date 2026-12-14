@@ -4,9 +4,10 @@ package openwrt
 
 import (
 	"fmt"
-	"github.com/antoniocosta/unifi-openwrt/internal/models"
-	"github.com/antoniocosta/unifi-openwrt/internal/translate"
+	"github.com/auzair/unifi-openwrt-sbe1v1k/internal/models"
+	"github.com/auzair/unifi-openwrt-sbe1v1k/internal/translate"
 	"net"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -109,9 +110,16 @@ func (s *Snapshot) Fields(prev *Snapshot, info CfgInfo, caps map[string]RadioCap
 				speed = 0
 			}
 			uplink := i == 0 && p.Up
+			media, caps := p.Media, p.SpeedCaps
+			if media == "" {
+				media = "GE"
+			}
+			if caps == 0 {
+				caps = 1048623
+			}
 			row := map[string]any{
-				"port_idx": idx, "name": name, "media": "GE", "ifname": p.Name,
-				"poe_caps": 0, "port_poe": false, "speed_caps": 1048623, // 10/100/1000, autoneg
+				"port_idx": idx, "name": name, "media": media, "ifname": p.Name,
+				"poe_caps": 0, "port_poe": false, "speed_caps": caps,
 				"enable": true, "autoneg": true, "op_mode": "switch",
 				"up": p.Up, "speed": speed, "full_duplex": p.Up && p.FullDuplex,
 				"is_uplink": uplink,
@@ -133,8 +141,23 @@ func (s *Snapshot) Fields(prev *Snapshot, info CfgInfo, caps map[string]RadioCap
 		m["has_eth1"] = len(phys) > 1
 		// lldp_table: the neighbours lldpd hears, on the ports as numbered
 		// above. A neighbour on anything else (a bridge, a VLAN) is left out.
+		// On a shared uplink, several chassis can be heard. Only the gateway's
+		// management address identifies the upstream node; otherwise the
+		// controller can place a sibling AP above this one.
+		uplinkName, uplinkNeighbors := "", 0
+		if up := s.uplinkPort(); up != nil {
+			uplinkName = up.Name
+			for _, n := range s.LLDP {
+				if n.Port == uplinkName {
+					uplinkNeighbors++
+				}
+			}
+		}
 		var lldp []map[string]any
 		for _, n := range s.LLDP {
+			if n.Port == uplinkName && uplinkNeighbors > 1 && !slices.Contains(n.MgmtIPs, s.Gateway) {
+				continue
+			}
 			for _, row := range rows {
 				if row["ifname"] != n.Port {
 					continue
@@ -160,12 +183,15 @@ func (s *Snapshot) Fields(prev *Snapshot, info CfgInfo, caps map[string]RadioCap
 	for i, r := range s.Radios {
 		name := fmt.Sprintf("wifi%d", i)
 		ht := fmt.Sprintf("%d", r.Width)
+		if r.Band == "6e" {
+			m["support_wifi6e"] = true
+		}
 		radios = append(radios, map[string]any{
 			"name": name, "radio": r.Band, "channel": r.Channel, "ht": ht,
 			"min_txpower": r.TxMin, "max_txpower": r.TxMax, "nss": r.NSS,
 			"tx_power": r.TxPower, "tx_power_mode": "custom",
 			"radio_caps": 0, "antenna_gain": 3, "builtin_antenna": true, "builtin_ant_gain": 3,
-			"is_11ac": r.VHT, "is_11ax": r.HE,
+			"is_11ac": r.VHT, "is_11ax": r.HE, "is_11be": r.EHT,
 		})
 		if r.W160 {
 			// the controller offers 160 MHz only to a radio row with
@@ -179,6 +205,16 @@ func (s *Snapshot) Fields(prev *Snapshot, info CfgInfo, caps map[string]RadioCap
 				rr["has_dfs"], rr["has_fccdfs"] = c.HasDFS, c.HasFCCDFS
 			}
 		}
+		// The displayed MIMO value comes from four radio_caps bits. The
+		// model profile is a stand-in; use the measured OpenWrt stream count.
+		const mimoMask int64 = 8 | 16 | 32 | 1<<26
+		mimoBit := map[int]int64{1: 8, 2: 16, 3: 32, 4: 1 << 26}[min(r.NSS, 4)]
+		value, _ := radios[len(radios)-1]["radio_caps"].(int64)
+		value = value&^mimoMask | mimoBit
+		if r.Band == "6e" {
+			value |= 1 << 31
+		}
+		radios[len(radios)-1]["radio_caps"] = value
 		cuTotal, cuRx, cuTx := 0, 0, 0
 		if prev != nil {
 			if pr := prev.radio(r); pr != nil {
@@ -243,7 +279,7 @@ func (s *Snapshot) Fields(prev *Snapshot, info CfgInfo, caps map[string]RadioCap
 					"tx_retries_mov": retMov, "wifi_tx_dropped": st.TxFailed, "wifi_tx_dropped_mov": dropMov,
 					"tx_retry_burst_count": 0, "tx_mcs": st.TxMCS, "tx_power": 2 * r.TxPower,
 					"uptime": st.Connected, "idletime": st.Inactive / 1000,
-					"is_11n": st.HT, "is_11ac": st.VHT, "is_11ax": st.HE,
+					"is_11n": st.HT, "is_11ac": st.VHT, "is_11ax": st.HE, "is_11be": st.EHT,
 					"channel": r.Channel, "radio": r.Band, "essid": v.SSID, "bssid": v.BSSID,
 					"state": 15, "state_ht": st.HT, "state_pwrmgt": false,
 					"is_guest": guest,

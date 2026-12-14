@@ -1,44 +1,9 @@
 config unifi 'main'
-	# 1 = run the daemon (adopt this AP into a UniFi controller)
 	option enabled '0'
-	# UniFi model to be adopted as (uow -models; uow -ap local -suggest)
-	option model 'U7PG2'
-	# controller inform URL (IP literal)
-	option inform_url 'http://192.168.1.1:8080/inform'
-	# name reported before the controller names the device (default: the system hostname)
-	#option hostname 'OpenWrt'
-	# 1 = apply the controller's settings (0 = log the plan only)
-	option apply '1'
-	# claim the UniFi model's full capabilities (U7PG2 profile)
-	option profile_caps '1'
-	# beep on Locate (APs with a speaker)
-	option locate_beep '1'
-	# 1 = mesh: when no cable has link for 20 s, uplink over Wi-Fi to the site's mesh
-	# (UniFi meshing); the wireless uplink is dropped as soon as a cable has link
-	option mesh_uplink '0'
-	# port of the adoption SSH responder (the controller adopts over SSH)
-	option ssh_port '2222'
-	# LED hardware bits to claim (2 = colour, 16384 = brightness); 0 = the model's (AC Pro: none)
-	option hw_caps '0'
-	# own status report interval in seconds; 0 = follow the controller (10 s, 1 s while watched)
-	option inform_every '0'
-	# idle LED effect instead of steady blue: 'rainbow' (APs with RGB LED rings,
-	# e.g. the OnHub); empty = blue, like the UniFi model
-	option led_idle ''
-	# port that is always the uplink, e.g. 'wan' (empty = the port the gateway
-	# is behind, else the first lan port with link). WLANs on a VLAN are tagged
-	# on this port too (empty = the first port of br-lan).
-	option uplink_port ''
-	# 1 = 802.11k (neighbour reports) on for every WLAN, also when the
-	# controller leaves it off: its UI has no switch for 802.11k. Needs the
-	# full wpad
-	option force_11k '0'
-	# extra source IP allowed to adopt over SSH; the controller in inform_url is
-	# always allowed, so this is only needed when another host does the SSH
-	#option console '192.168.1.1'
-	# fast roaming (802.11r) between this AP and UniFi APs, when the WLAN has
-	# Fast Roaming on: needs the package kmod-veth. 0 = off (clients then do a
-	# full login when they move between this AP and a UniFi AP)
-	option ft_relay '1'
-	# 1 = log every relayed 802.11r frame and roam announcement
-	#option ft_verbose '0'
+	option model 'U7PRO'
+	option hostname 'Askey SBE1V1K'
+	option inform_url 'http://192.0.2.1:8080/inform'
+	option state_dir '/etc/unifi-openwrt/state'
+	option uplink_port 'wan'
+	# Match existing OpenWrt SSIDs to UniFi WLAN short IDs.
+	# option wlan_ids 'Example=2'

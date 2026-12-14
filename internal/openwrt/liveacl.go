@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/antoniocosta/unifi-openwrt/internal/translate"
+	"github.com/auzair/unifi-openwrt-sbe1v1k/internal/translate"
 )
 
 // MAC filter changes without a Wi-Fi reload.
