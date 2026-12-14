@@ -3,7 +3,7 @@
 # Run on Linux. No AP, controller, secrets or root privileges required.
 set -eu
 cd "$(dirname "$0")/.."
-for script in tools/*.sh deploy/*.sh packaging/files/etc/init.d/unifi-openwrt; do
+for script in tools/*.sh deploy/*.sh packaging/files/etc/init.d/* packaging/files/usr/libexec/* packaging/luci/root/usr/libexec/rpcd/*; do
 	sh -n "$script"
 done
 unformatted=$(gofmt -l .)

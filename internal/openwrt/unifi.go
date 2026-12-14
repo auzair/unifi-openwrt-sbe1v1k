@@ -9,6 +9,7 @@ import (
 	"net"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -32,10 +33,13 @@ type RadioCaps struct {
 type CfgInfo struct {
 	IDs     map[string]string // ssid -> wlan id
 	DevName map[string]string // ssid + "|" + radio name (wifiN) -> athN
-	// GuestVAP: devnames of guest VAPs (aaa.N.is_guest). Authorized: guest
+	// GuestWLAN: guest WLAN identities (aaa.N.is_guest). Authorized: guest
 	// MACs the portal let in (filled by the daemon).
-	GuestVAP   map[string]bool
-	Authorized map[string]bool
+	MeshDownlink map[translate.WLANKey]bool
+	GuestWLAN    map[translate.WLANKey]bool
+	VAPByDevname map[string]translate.WLANKey // unique identities only
+	Authorized   map[string]bool
+	PortVLAN     map[int]int
 }
 
 func (s *Snapshot) Fields(prev *Snapshot, info CfgInfo, caps map[string]RadioCaps) map[string]any {
@@ -55,6 +59,30 @@ func (s *Snapshot) Fields(prev *Snapshot, info CfgInfo, caps map[string]RadioCap
 	if s.Gateway != "" {
 		m["gateway_ip"] = s.Gateway
 	}
+	// Board temperature and fan, the names a UniFi switch uses for them (an AP
+	// has none of its own; a controller that does not read them for an AP drops
+	// them). Only a platform that reads sensors fills them (AirPort: envstat).
+	if deg, ok := s.Thermal.Hottest(); ok {
+		m["has_temperature"], m["general_temperature"] = true, deg
+		// The console's device record kept has_temperature and showed no value
+		// for the scalar. This repository has no capture of what a real device
+		// sends, so the array form of the gateways' inform ({name, type, value}
+		// per sensor) goes along with the scalar; which one the console reads
+		// for an AP is to be confirmed against it.
+		m["temperatures"] = s.Thermal.tempRows()
+	}
+	if len(s.Thermal.Fans) > 0 {
+		m["has_fan"] = true
+		if s.Thermal.HasDuty {
+			m["fan_level"] = s.Thermal.Duty
+		}
+	}
+	if s.Firmware != "" {
+		// the unit's real firmware, in a key the controller has no use for: the
+		// "version" field stays the model's, because the controller decides
+		// upgrades from it
+		m["airport_firmware"] = s.Firmware
+	}
 	// system-stats: what the controller graphs as CPU / Memory (strings, like a UAP)
 	cpu := 0.0
 	if prev != nil && s.CPUTotal > prev.CPUTotal {
@@ -68,7 +96,7 @@ func (s *Snapshot) Fields(prev *Snapshot, info CfgInfo, caps map[string]RadioCap
 	m["system-stats"] = map[string]any{"cpu": fmt.Sprintf("%.1f", cpu), "mem": fmt.Sprintf("%.1f", mem), "uptime": fmt.Sprintf("%d", s.Uptime)}
 
 	// The uplink port becomes eth0 (a U7PG2 reports a single eth interface).
-	phys := s.physPorts()
+	phys := s.numberedPorts()
 	if p := s.uplinkPort(); p != nil {
 		m["if_table"] = []map[string]any{{
 			"name": "eth0", "mac": s.MAC, "ip": s.IP, "netmask": s.Netmask, "up": p.Up,
@@ -87,29 +115,32 @@ func (s *Snapshot) Fields(prev *Snapshot, info CfgInfo, caps map[string]RadioCap
 	// port_stats (gliBtHTTrWRd, docs/internals.md). An in-wall model numbers
 	// its front ports from 1 and the rear uplink jack last (RearUplink).
 	if len(phys) > 0 {
-		rear := s.RearUplink > 0 && s.uplinkPort() != nil
+		rear := s.RearUplink > 0
 		var rows []map[string]any
-		for i, p := range phys {
-			idx, name := i+1, "Main"
+		for i, np := range phys {
+			p := np.port
+			idx, name := np.idx, "Main"
 			if i == 1 {
 				name = "Secondary"
 			} else if i > 1 {
 				name = fmt.Sprintf("Port %d", i+1)
 			}
-			if rear && i == 0 {
-				idx, name = s.RearUplink, "PoE In + Data"
+			if rear && idx == s.RearUplink {
+				name = "PoE In + Data"
 			} else if rear {
-				idx = i // front ports from 1; more ports than the model has go after the uplink
-				if i >= s.RearUplink {
-					idx = i + 1
-				}
 				name = fmt.Sprintf("Port %d", idx)
+			}
+			if p.Label != "" && !rear {
+				name = p.Label
 			}
 			speed := p.Speed
 			if !p.Up || speed < 0 {
 				speed = 0
 			}
-			uplink := i == 0 && p.Up
+			uplink := p.Up && s.uplinkPort() != nil && p.Name == s.uplinkPort().Name
+			if s.PortsOrdered && (s.UplinkChannel("na") > 0 || s.UplinkChannel("ng") > 0) {
+				uplink = false
+			}
 			media, caps := p.Media, p.SpeedCaps
 			if media == "" {
 				media = "GE"
@@ -130,7 +161,14 @@ func (s *Snapshot) Fields(prev *Snapshot, info CfgInfo, caps map[string]RadioCap
 			// in-wall APs) gets them listed as wired clients on that port
 			// (lTGxQKc, docs/internals.md).
 			if !uplink && p.BridgePort > 0 {
-				row["mac_table"] = s.portMACs(p.BridgePort)
+				vlan := info.PortVLAN[idx]
+				if vlan <= 0 {
+					vlan = 1
+				}
+				row["mac_table"] = s.portMACs(p.BridgePort, vlan)
+			}
+			if !uplink && p.Switch != "" && s.switchUplinkKnown() {
+				row["mac_table"] = s.switchMACRows(p)
 			}
 			rows = append(rows, row)
 		}
@@ -158,11 +196,15 @@ func (s *Snapshot) Fields(prev *Snapshot, info CfgInfo, caps map[string]RadioCap
 			if n.Port == uplinkName && uplinkNeighbors > 1 && !slices.Contains(n.MgmtIPs, s.Gateway) {
 				continue
 			}
+			local := n.Port
+			if p := s.switchLLDPPort(n); p != nil {
+				local = p.Name
+			}
 			for _, row := range rows {
-				if row["ifname"] != n.Port {
+				if row["ifname"] != local {
 					continue
 				}
-				e := map[string]any{"local_port_idx": row["port_idx"], "local_port_name": n.Port, "is_wired": true,
+				e := map[string]any{"local_port_idx": row["port_idx"], "local_port_name": local, "is_wired": true,
 					"chassis_id": n.ChassisID, "port_id": n.PortID}
 				if n.ChassisDes != "" {
 					e["chassis_descr"] = n.ChassisDes
@@ -179,6 +221,7 @@ func (s *Snapshot) Fields(prev *Snapshot, info CfgInfo, caps map[string]RadioCap
 	}
 
 	var radios, rstats, vaps []map[string]any
+	var meshVAPs []map[string]any
 	var nsta, nextAth, allSat int
 	for i, r := range s.Radios {
 		name := fmt.Sprintf("wifi%d", i)
@@ -257,7 +300,29 @@ func (s *Snapshot) Fields(prev *Snapshot, info CfgInfo, caps map[string]RadioCap
 				vaps = append(vaps, uplinkVAP(vname, name, r, v, s.Neighbours()))
 				continue
 			}
-			guest := info.GuestVAP[vname]
+			if info.MeshDownlink[translate.WLANKey{SSID: v.SSID, Radio: name}] && v.Mode == "Master" {
+				row := map[string]any{
+					"name": vname, "radio_name": name, "radio": r.Band,
+					"essid": v.SSID, "bssid": v.BSSID, "channel": r.Channel,
+					"state": "RUN", "up": true, "usage": "downlink", "is_wds": true,
+					"rx_bytes": v.Stats["rx_bytes"], "tx_bytes": v.Stats["tx_bytes"],
+					"rx_packets": v.Stats["rx_packets"], "tx_packets": v.Stats["tx_packets"],
+				}
+				children := make([]map[string]any, 0, len(v.Stations))
+				for _, child := range v.Stations {
+					children = append(children, map[string]any{
+						"mac": child.MAC, "authorized": child.Authorized, "signal": child.Signal,
+						"rssi": child.Signal - child.Noise, "noise": child.Noise,
+						"rx_bytes": child.RxBytes, "tx_bytes": child.TxBytes,
+						"rx_packets": child.RxPackets, "tx_packets": child.TxPackets,
+						"rx_rate": child.RxRate, "tx_rate": child.TxRate, "uptime": child.Connected,
+					})
+				}
+				row["sta_table"], row["num_sta"] = children, len(children)
+				meshVAPs = append(meshVAPs, row)
+				continue
+			}
+			guest := info.GuestWLAN[translate.WLANKey{SSID: v.SSID, Radio: name}]
 			stas := []map[string]any{}
 			satReal, satAnom := 0, 0 // sum of the clients' satisfaction_real, their anomaly bits
 			for _, st := range v.Stations {
@@ -316,6 +381,9 @@ func (s *Snapshot) Fields(prev *Snapshot, info CfgInfo, caps map[string]RadioCap
 				txPk += st.TxPackets
 				sig += st.Signal
 			}
+			// a platform with radio-wide 802.11 counters and none per client
+			// (AirPort) passes them in the VAP's stats
+			retries, failed, txPk = max(retries, v.Stats["wifi_retries"]), max(failed, v.Stats["wifi_failed"]), max(txPk, v.Stats["wifi_tx"])
 			vap := map[string]any{
 				"name": vname, "radio_name": name, "radio": r.Band,
 				"essid": v.SSID, "bssid": v.BSSID, "channel": r.Channel, "tx_power": r.TxPower,
@@ -364,6 +432,12 @@ func (s *Snapshot) Fields(prev *Snapshot, info CfgInfo, caps map[string]RadioCap
 	m["radio_table"] = radios
 	m["radio_table_stats"] = rstats
 	m["vap_table"] = vaps
+	if meshVAPs != nil || len(info.MeshDownlink) != 0 {
+		if meshVAPs == nil {
+			meshVAPs = []map[string]any{}
+		}
+		m["vwire_vap_table"] = meshVAPs
+	}
 	m["num_sta"] = nsta
 	m["user-num_sta"] = nsta
 	m["stat"] = map[string]any{"user-num_sta": nsta}
@@ -487,6 +561,9 @@ func (s *Snapshot) gatewayPort() *Port {
 		if ip != s.Gateway {
 			continue
 		}
+		if p := s.switchMACPort(mac); p != nil {
+			return p
+		}
 		for _, e := range s.FDB {
 			if e.MAC != mac || e.Local {
 				continue
@@ -502,9 +579,10 @@ func (s *Snapshot) gatewayPort() *Port {
 }
 
 // portMACs: the mac_table rows of one br-lan port, one per MAC (the
-// youngest entry when a MAC shows up on more than one VLAN). The FDB carries
-// no VLAN, so every row is on VLAN 1, the untagged LAN.
-func (s *Snapshot) portMACs(port int) []map[string]any {
+// youngest entry when a MAC shows up on more than one VLAN). The brforward
+// file carries no VLAN, so each row carries the port's native VLAN (1 when
+// switch port VLANs are not configured).
+func (s *Snapshot) portMACs(port, vlan int) []map[string]any {
 	age := map[string]int64{}
 	var order []string
 	for _, e := range s.FDB {
@@ -520,7 +598,7 @@ func (s *Snapshot) portMACs(port int) []map[string]any {
 	}
 	rows := []map[string]any{}
 	for _, mac := range order {
-		rows = append(rows, map[string]any{"mac": mac, "age": age[mac], "vlan": 1, "static": false})
+		rows = append(rows, map[string]any{"mac": mac, "age": age[mac], "vlan": vlan, "static": false})
 	}
 	return rows
 }
@@ -528,6 +606,15 @@ func (s *Snapshot) portMACs(port int) []map[string]any {
 // physPorts: the physical Ethernet ports, the uplink port first. Virtual
 // devices (no MAC: teql0 and the like) are left out.
 func (s *Snapshot) physPorts() []Port {
+	if s.PortsOrdered {
+		var all []Port
+		for _, p := range s.Ports {
+			if p.MAC != "" {
+				all = append(all, p)
+			}
+		}
+		return all
+	}
 	up := s.uplinkPort()
 	var out []Port
 	if up != nil {
@@ -535,7 +622,7 @@ func (s *Snapshot) physPorts() []Port {
 	}
 	for i := range s.Ports {
 		p := &s.Ports[i]
-		if p == up || p.MAC == "" || strings.HasPrefix(p.Name, "teql") {
+		if p == up || (p.MAC == "" && p.Switch == "") || strings.HasPrefix(p.Name, "teql") {
 			continue
 		}
 		out = append(out, *p)
@@ -556,7 +643,10 @@ func pct(a, b int64) int {
 
 // InfoFromCfg reads WLAN ids and VAP device names from a system_cfg text.
 func InfoFromCfg(systemCfg string) CfgInfo {
-	info := CfgInfo{IDs: WLANIDs(systemCfg), DevName: map[string]string{}, GuestVAP: map[string]bool{}}
+	info := CfgInfo{IDs: WLANIDs(systemCfg), DevName: map[string]string{}, GuestWLAN: map[translate.WLANKey]bool{}, VAPByDevname: map[string]translate.WLANKey{}}
+	info.MeshDownlink = map[translate.WLANKey]bool{}
+	cfg := translate.ParseCfg(systemCfg)
+	ambiguous := map[string]bool{}
 	f := map[string]map[string]string{}
 	for _, line := range strings.Split(systemCfg, "\n") {
 		k, v, ok := strings.Cut(line, "=")
@@ -572,10 +662,38 @@ func InfoFromCfg(systemCfg string) CfgInfo {
 	for _, w := range f {
 		if w["ssid"] != "" && w["parent"] != "" && w["devname"] != "" {
 			info.DevName[w["ssid"]+"|"+w["parent"]] = w["devname"]
+			key := translate.WLANKey{SSID: w["ssid"], Radio: w["parent"]}
+			if cfg["mesh.status"] == "enabled" && w["usage"] == "downlink" && w["vwire"] == "enabled" &&
+				w["status"] == "enabled" && w["wds"] == "enabled" && w["ssid"] == cfg["mesh.essid"] {
+				info.MeshDownlink[key] = true
+			}
+			if old, exists := info.VAPByDevname[w["devname"]]; exists && old != key {
+				ambiguous[w["devname"]] = true
+			}
+			info.VAPByDevname[w["devname"]] = key
 		}
 	}
-	for _, d := range translate.GuestPolicy(translate.ParseCfg(systemCfg)).Devnames {
-		info.GuestVAP[d] = true
+	for name := range ambiguous {
+		delete(info.VAPByDevname, name)
+	}
+	for _, key := range translate.GuestPolicy(cfg).WLANs {
+		info.GuestWLAN[key] = true
+	}
+	if cfg["switch.status"] == "enabled" && cfg["switch.vlan.status"] == "enabled" {
+		info.PortVLAN = map[int]int{}
+		for k, v := range cfg {
+			if !strings.HasPrefix(k, "switch.port.") || !strings.HasSuffix(k, ".pvid") {
+				continue
+			}
+			mid := strings.TrimSuffix(strings.TrimPrefix(k, "switch.port."), ".pvid")
+			idx, err1 := strconv.Atoi(mid)
+			vid, err2 := strconv.Atoi(v)
+			if err1 == nil && err2 == nil &&
+				idx > 0 && strconv.Itoa(idx) == mid &&
+				vid >= 1 && vid <= 4094 && strconv.Itoa(vid) == v {
+				info.PortVLAN[idx] = vid
+			}
+		}
 	}
 	return info
 }
@@ -649,6 +767,137 @@ func (s *Snapshot) RadioTxPower() map[string][2]int {
 		}
 	}
 	return m
+}
+
+// portIdx maps an index in physPorts() to its UniFi port_idx.
+func (s *Snapshot) portIdx(i int, rear bool) int {
+	if rear {
+		if i == 0 {
+			return s.RearUplink
+		}
+		if i >= s.RearUplink {
+			return i + 1
+		}
+		return i
+	}
+	return i + 1
+}
+
+// knownUplinkPort returns the uplink port only when known explicitly
+// (UplinkName) or from the gateway's br-lan FDB entry. Unlike uplinkPort, it
+// never falls back to guessing an up "lan*" port.
+func (s *Snapshot) knownUplinkPort() *Port {
+	for i := range s.Ports {
+		if s.UplinkName != "" && s.Ports[i].Name == s.UplinkName {
+			return &s.Ports[i]
+		}
+	}
+	return s.gatewayPort()
+}
+
+// UplinkPortName returns the OpenWrt netdev name of the uplink port when known
+// explicitly (UplinkName) or from the gateway's FDB entry, or "" when only a
+// guess would be available.
+func (s *Snapshot) UplinkPortName() string {
+	if p := s.knownUplinkPort(); p != nil {
+		return p.Name
+	}
+	return ""
+}
+
+type numberedPort struct {
+	idx  int
+	port Port
+}
+
+// numberedPorts assigns stable UniFi port_idx values to physical Ethernet ports.
+// When -uplink-port or a dedicated "wan"/"wan0" port is present, that fixed jack
+// occupies the uplink slot (RearUplink or 1) and the remaining ports keep their
+// physical order. On switch-style APs without a dedicated WAN jack (e.g.
+// lan1..lan4), ports keep their fixed 1..N positions regardless of which jack
+// currently carries the uplink cable so controller port settings never shift to
+// another jack.
+func (s *Snapshot) numberedPorts() []numberedPort {
+	var all []Port
+	for _, p := range s.Ports {
+		if (p.MAC == "" && p.Switch == "") || strings.HasPrefix(p.Name, "teql") {
+			continue
+		}
+		all = append(all, p)
+	}
+	if len(all) == 0 {
+		return nil
+	}
+	// Find a fixed uplink slot anchor: explicit -uplink-port, else a dedicated
+	// "wan"/"wan0" jack (only when RearUplink > 0 or uplink is known, preserving
+	// display-only fallback when wan is down with no gateway).
+	anchor := -1
+	if s.UplinkName != "" {
+		for i, p := range all {
+			if p.Name == s.UplinkName {
+				anchor = i
+				break
+			}
+		}
+	} else if s.RearUplink > 0 || s.knownUplinkPort() != nil {
+		for i, p := range all {
+			if p.Name == "wan" || p.Name == "wan0" {
+				anchor = i
+				break
+			}
+		}
+	}
+
+	rear := s.RearUplink > 0
+	if anchor >= 0 {
+		ordered := make([]Port, 0, len(all))
+		ordered = append(ordered, all[anchor])
+		for i, p := range all {
+			if i != anchor {
+				ordered = append(ordered, p)
+			}
+		}
+		out := make([]numberedPort, len(ordered))
+		for i, p := range ordered {
+			out[i] = numberedPort{idx: s.portIdx(i, rear), port: p}
+		}
+		return out
+	}
+
+	// No dedicated WAN jack and no -uplink-port: number in fixed physical order
+	// (skipping RearUplink only if a RearUplink model has >= RearUplink ports
+	// and a fixed uplink; here 1..N stays completely invariant to cable moves).
+	out := make([]numberedPort, len(all))
+	for i, p := range all {
+		out[i] = numberedPort{idx: i + 1, port: p}
+	}
+	return out
+}
+
+// DownlinkPorts maps UniFi port_idx -> OpenWrt netdev name for non-uplink
+// physical Ethernet ports using fixed physical numbering (numberedPorts) so
+// controller port settings do not shift across uplink cable moves. Returns nil
+// when the uplink port is not known explicitly or from the gateway's FDB.
+func (s *Snapshot) DownlinkPorts() map[int]string {
+	up := s.knownUplinkPort()
+	if up == nil {
+		return nil
+	}
+	numbered := s.numberedPorts()
+	if len(numbered) == 0 {
+		return nil
+	}
+	out := map[int]string{}
+	for _, np := range numbered {
+		if np.port.Name == up.Name || np.port.Switch != "" {
+			continue
+		}
+		out[np.idx] = np.port.Name
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // Describe summarises the AP for models.Suggest.
@@ -771,4 +1020,14 @@ func parentDevice(bssid string, neigh map[string]string) string {
 		}
 	}
 	return found
+}
+
+func reportedPortIndex(i, rearIndex int, rear bool) int {
+	if rear && i == 0 {
+		return rearIndex
+	}
+	if rear && i < rearIndex {
+		return i
+	}
+	return i + 1
 }

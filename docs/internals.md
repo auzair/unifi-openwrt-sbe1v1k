@@ -1,3 +1,26 @@
+## SBE1V1K integration behavior
+
+The current fork preserves its measured Askey reports and telemetry-only policy
+on main. Develop enables optional management while retaining telemetry defaults.
+See [the integration record](fork-integration.md) for source attribution and the
+feature matrix. Controller configuration is written atomically before its version
+is acknowledged, unchanged replies avoid writes, and history is count-limited
+and capped at 256 KiB. Inform timing subtracts collection time from the requested
+interval. Status contains no raw controller configuration or credentials.
+
+Reports, LLDP and VLAN planning share stable physical port numbering. Cable moves
+change uplink status without moving a controller port profile to another jack.
+Legacy switch jacks use the swconfig planner, while Linux network devices use the
+bridge-VLAN planner. These paths share logical WLAN identity resolution.
+The optional management collector retains idle enabled radios; telemetry hides
+empty radios and both modes omit radios explicitly disabled in OpenWrt.
+
+Portal requests are serialized through the inform loop. Provisioning, scans,
+LEDs, roaming actions and mesh recovery require apply mode. Standalone SNMP
+configuration additionally requires its explicit flag and is unavailable on main.
+UniFi firmware images remain refused in every mode. No controller or browser
+patch is part of this integration.
+
 # SBE1V1K telemetry
 
 The [service](../packaging/files/etc/init.d/unifi-openwrt) checks the OpenWrt board ID and starts `uow` with `-ap local`, `-telemetry-only`, `-profile-caps` and `-ft-relay=false`. The agent identifies the AP by its own `br-lan` MAC and stores adoption state in a private directory. The default `U7PRO` compatibility profile lets UniFi display an adopted AP while OpenWrt continues to manage it.
@@ -220,9 +243,12 @@ are not UCI (nftables, tc, usteer, snmpd, hostapd runtime lists).
    daemon only logs the plan.
 3. **Apply with rollback.** Operations go to `uci batch` on stdin (never in
    a command line), then `uci commit` and a reload of the touched service
-   (`wifi reload`, network reload detached, system reload). Before that the
-   daemon backs up the touched packages and starts an on-AP timer that
-   restores them after 5 minutes unless confirmed.
+   (`wifi reload`, network reload detached — followed by `wifi reload` once
+   `netifd` settles when `vlan_filtering` or `network.lan.device` changes so
+   AP interfaces re-attach to rebuilt bridges such as `br-lan` / `br-lan.1` —
+   and system reload). Before that the daemon backs up the touched packages
+   and starts an on-AP timer that restores them after 5 minutes unless
+   confirmed.
 4. **Health check.** 20 s later: Every enabled radio that has interfaces must
    be up (`ubus call network.wireless status`) and each of its AP interfaces
    must be on the air. netifd reports a radio as up once its setup has run,
@@ -308,7 +334,7 @@ A requested feature the AP lacks is left off and noted ("clamped").
 | `netconf`, `dhcpc`, `route`, `resolv` (management IP) | `network.lan` `proto dhcp` or `static` (`ipaddr`, `netmask`, `gateway`, `dns`). A static address other than the one the daemon reaches the AP on is refused |
 | `users.N` (site Device SSH Authentication, sha512-crypt) | extra uid-0 logins in `/etc/passwd` / `/etc/shadow`; only accounts listed in `/etc/unifi-openwrt/users` are touched, never root or system accounts |
 | `syslog.remote.*` | Plain: `logd` with `log_ip` / `log_port` / `log_proto`; encrypted: The daemon forwards itself ([Encrypted remote syslog](#encrypted-remote-syslog)) |
-| `snmp.*` (`version`, `community`, `user.N`) | `/etc/unifi-openwrt/snmpd.conf` (mode 600) and an snmpd procd instance while it exists. OpenWrt's `snmpd` package is `snmpd-nossl`, so SNMPv3 auth/priv is not available |
+| `snmp.*` (`version`, `community`, `user.N`) | `/etc/unifi-openwrt/snmpd.conf` (mode 600) and an snmpd procd instance while it exists. The default `snmpd-nossl` lacks SSL; feeds offering `snmpd-ssl` may support SNMPv3 auth/priv (requires live verification). `apply_snmp=1` opts into SNMP provisioning in log-only mode, binding the agent to the management IPv4 address and requiring an explicit community for v1/v2c. An explicitly configured public community is accepted but should be restricted to a trusted monitoring network. |
 | `ledbar.*` | LED colour and brightness ([Status LED](#status-led)) |
 
 Radios the controller remembers but the AP does not report are ignored (the
@@ -406,6 +432,10 @@ The radios are named `wifiN` in band order (2.4, 5, 6 GHz) and, within a
 band, by `wifi-device` section, so the names do not move when an idle radio
 comes up.
 
+For idle radios, the collector also reads the WLAN capabilities in
+`/etc/board.json`, matching the wifi-device's wiphy and band to report
+antenna chains and Wi-Fi generation before any WLAN is configured.
+
 ### Ports: `if_table`, `port_table`
 
 Ports are the interfaces with a `device` link in sysfs, other than bridges,
@@ -413,6 +443,43 @@ radios and a switch's CPU port (a DSA conduit, which has a `dsa` directory in
 sysfs). Virtual ones (`miireg` on the Linksys MX4300, tunnels, VLAN devices)
 have no `device` link and are left out. An `eth0` that is a jack of its own,
 as on an AP without a switch, is a port.
+
+On legacy swconfig boards the collector reads the switch port roles and
+physical indexes from `/etc/board.json` and the live link and MIB data from
+`swconfig`. Only external LAN/WAN jacks are reported; CPU/internal ports
+are hidden. If board metadata or live port readings are incomplete, the
+original Linux interface collection remains in use. The hardware ARL
+table supplies learned addresses and can identify the gateway's jack.
+Wired addresses are reported only with a known uplink. The ARL does not
+reliably supply VLAN or age: On a jack with a single untagged VLAN every
+address gets that VLAN. On a trunk an address gets the VLAN of the Linux
+bridge port (`<cpu>.<vid>`) it was learned on, read from the bridges'
+forwarding databases, and only if the jack is a member of that VLAN. A
+trunk address no bridge has learned is left out rather than given a guessed
+VLAN.
+LLDP on the shared CPU interface can be matched to a jack when the
+neighbour chassis MAC is learned unambiguously there. This is read-only
+monitoring. For tagged WLAN provisioning on legacy switches, the planner
+uses only VLANs already tagged on both the identified gateway uplink and
+the sole CPU port. It uses the CPU device's single-tagged VLAN interface
+instead of nesting VLANs on the management interface. Missing or
+ambiguous VLAN memberships block provisioning by default. An opt-in
+`legacy_auto_trunk=1` permits *additive* switch entries when board metadata,
+gateway ARL, native management bridge, live/persistent VLAN table and
+reported VID capacity agree. The planner allocates free slots (not necessarily
+equal to VID) and tags only the CPU and confirmed uplink. In auto-trunk-only mode, existing VLAN
+entries, PVIDs and physical access ports are preserved. Explicit legacy port profiles can separately change downlink memberships and native PVIDs. See the [port-profile tests](hardware-testing.md#ethernet-port-profiles). The new trunk
+must be observed after reload before confirming the rollback timer.
+Automatic removal of hardware trunk entries is deliberately not implemented.
+An administrator must confirm upstream VLAN allowance first.
+
+WLAN bridge membership is resolved per logical controller WLAN ID across
+radios (and per row when no ID is available). If reported candidates still
+conflict, the optional `wlan_vlan_map` JSON array pins an ID and exact SSID
+to a VLAN, e.g. `[{"id":"3","ssid":"test-iot","vlan":80}]`; zero means
+native LAN. Each override must agree with every row's reported bridge
+candidates. Stale or inconsistent overrides block provisioning rather than
+falling back to native LAN. Review overrides after WLAN changes.
 
 `if_table[0]` (`eth0`, with `num_port`) and `port_table` (port 1 = the
 uplink port, then the others: `media`, `speed`, `full_duplex`, `up`,
@@ -446,7 +513,15 @@ when the model has the `ACCESS_POINT_SWITCH` feature (`XCfthFC.isSwitch`):
 The in-wall models (U6-IW, U6-Enterprise-IW, AC-IW, ...) do, the AC Pro
 does not. For those it walks each non-uplink port (`lTGxQKc`) and lists the
 MACs as wired clients on that port; a network matches a row by `vlan`
-(default 1). The FDB carries no VLAN, so every row says 1, the untagged LAN.
+(default 1). The `brforward` FDB carries no VLAN, so each row carries the
+port's native VLAN from `switch.port.<idx>.pvid` when `switch.status=enabled`
+and `switch.vlan.status=enabled`, or `1` otherwise.
+
+On DSA switches, per-port `rx_bytes`/`tx_bytes` are read from
+`/sys/class/net/<port>/statistics/`, which only counts frames that cross the
+CPU port; traffic forwarded directly between switch ports in hardware
+(including `bridge-vlan` ports) is only counted in the switch's hardware MIB
+counters (`ethtool -S`).
 
 `lldp_table` holds the LLDP neighbours when the optional `lldpd` runs on the
 AP (`lldpctl -f json0`; the older keyed `-f json` form is read too): Per
@@ -658,6 +733,10 @@ Whether a given model is accepted depends on the controller version: Network
 10.4 no longer lists the first-generation UAP-AC (`U7E`) and AC Outdoor
 (`U7O`), for example. Only `U7PG2` on Network 10.6 has been tested.
 
+With `snmp_temperature=1`, a local SNMP agent also exposes the read-only
+`uowTemperature` extension (JSON from `uow -temperature`) via
+NET-SNMP-EXTEND-MIB. This requires Net-SNMP's extend module.
+
 ## Status LED
 
 Code: `internal/openwrt/led.go` (states and renderer), `internal/openwrt/actions.go`.
@@ -702,8 +781,63 @@ them:
 Blinking uses the kernel `timer` trigger. The state is re-applied when the
 daemon starts and after the AP reboots.
 
+An optional `led_mapping` UCI setting (or `-led-mapping`) selects exact
+comma-separated names from `/sys/class/leds` for status and Locate instead
+of the heuristic. Other LEDs are activity LEDs. Selected LEDs
+become status indicators, not activity indicators.
+
+On local APs, optional `led_blackout` (or `-led-blackout`) is `all` or
+a list of activity LED names. With the UniFi LED switched off, these LEDs
+are temporarily dark; when switched on their saved triggers, brightness
+and known trigger settings are restored. Status LEDs keep their original
+UniFi behavior. Unsupported triggers are left alone. The protected
+snapshot is valid only for the current boot.
+
+Locate uses `led_locate` (or `-led-locate`): `all` (default) flashes
+additional safely controllable activity LEDs at their native maximum
+brightness using the kernel timer (150 ms on/off); `status` limits Locate
+to the status indicators, or specify an explicit comma-separated list.
+Locate temporarily takes precedence over blackout. Canceling Locate
+restores original activity triggers, or returns to blackout if the
+controller's LED setting remains off. The two overrides share one
+same-boot snapshot; unknown triggers and failed hardware writes are
+reported, not silently assumed to work. This applies to local sysfs LEDs,
+not unmanaged hardware-controlled lights or remote APs.
+
 UCI `led_idle 'rainbow'` replaces steady blue with a slow colour cycle on RGB
 LED rings. Empty (the default) behaves like the UniFi model.
+
+## Resource and upgrade safeguards
+
+Every new apply writes a durable single-transaction journal and saves the
+affected UCI files before changing them. Confirmation clears the journal
+before removing recovery copies. A five-minute timer restores an unconfirmed
+transaction on the current boot; the independent `unifi-openwrt-recover`
+init service (START=17) restores pending files on the next boot before the
+network starts and disables provisioning. An incomplete backup blocks recovery
+and leaves the journal for an administrator. The helper is required for apply.
+The network-before-Wi-Fi reload ordering follows the approach in upstream
+PR #25; this does not implement that PR's DSA port profiles.
+
+New installations default to `apply=0`. Package pre-install/pre-upgrade
+hooks disable provisioning before replacing an existing binary, stop the
+daemon and refuse an outstanding unconfirmed rollback. The standalone
+update/evaluate script also checks the package checksum and makes a private
+configuration backup. Adoption state is preserved. Re-enable applying only
+after a successful preview and review.
+
+`uow -status` is a read-only JSON view of the local daemon's runtime phase,
+last successful inform, consecutive errors and proposed operation count.
+It uses a small `/var/run` file, never the flash or controller secrets.
+`history_keep` retains three changed configurations by default (0-20,
+also capped at 256 KiB for historical copies; current config is preserved);
+identical controller configs do not generate additional history files or
+rewrite the current config. If atomic config replacement fails, the new
+controller version is not acknowledged. `plan_verbose=0` keeps ordinary
+logs compact; diagnostic previews are still available. Background RF
+scans can be turned off via `background_scan=0`; they are skipped when the
+local kernel reports less than 16 MiB available RAM. Local provisioning is
+also deferred below that threshold. The core requires no LuCI installation.
 
 ## Mesh (wireless uplink)
 
@@ -718,8 +852,7 @@ the parent in the UniFi. Code: `internal/openwrt/mesh.go`,
 With site meshing on (`connectivity.enabled`), system_cfg carries
 `mesh.status=enabled`, `mesh.version=3`, `mesh.essid=vwire-<hex>` and a
 hidden VAP (`vwireap<N>`, `usage=downlink`, `wds=enabled`, `vwire=enabled`)
-whose `aaa.N` holds WPA2-PSK/CCMP and the mesh passphrase. The translator does
-not create that VAP: Serving mesh children is not built.
+whose `aaa.N` holds WPA2-PSK/CCMP and the mesh passphrase. With local `mesh_downlink=1` and `mesh_uplink=0`, the translator can provision a matching enabled 5 GHz WPA2/WDS downlink on the native LAN. The inform reports the downlink and its stations in `vwire_vap_table`. See the [mesh role tests](hardware-testing.md#mesh-roles) for hardware acceptance.
 
 ### The watcher
 
@@ -783,7 +916,7 @@ associates with `4addr: on` and a good signal, but almost every data frame
 fails and netifd logs `Not supported (-95)` when the station starts. It looks
 like a limit of the driver's 4-address station mode.
 
-### Mesh Parent
+### Preferred parent for Mesh Connect
 
 The device's `mesh_uplink_1` / `mesh_uplink_2` arrive as `mesh.serial1/2`.
 The watcher sets `bssid_whitelist` (wpa_supplicant `bssid_accept`)
@@ -793,7 +926,7 @@ AP joins only that parent's BSSIDs; empty = Auto. Built and unit-tested,
 
 ### Not built
 
-- Serving mesh children (the downlink `vwire` VAP).
+- Tagged VLAN forwarding over the mesh downlink. Native LAN forwarding and topology still need a genuine UniFi child test.
 - VLANs over the mesh uplink (`vwireap<N>.<vid>` bridge ports).
 
 ## VLANs
@@ -819,21 +952,66 @@ port list.
 
 - `network.uowvlan<vid>`: A bridge device `br-uow<vid>` with port
   `<port>.<vid>` (an 802.1Q device on the cable port: `-uplink-port` when
-  set, else the first `br-lan` port). `br-lan`
-  is not changed: A VLAN device on a DSA port in a bridge without VLAN
-  filtering receives the tagged frames.
+  set, else the first `br-lan` port). `br-lan` is not changed for Wi-Fi-only
+  VLANs: A VLAN device on a DSA port in a bridge without VLAN filtering
+  receives the tagged frames.
 - `network.uow<vid>`: Interface on that bridge, `proto none`: No address and
   no DHCP, DNS or RA from the AP.
 - The WLAN's wifi-ifaces get `network uow<vid>`.
-- `uow*` sections are deleted again when the VLAN goes away.
+- Switch-port management activates only when the uplink port is known from
+  `-uplink-port` or the gateway's `br-lan` FDB entry (the daemon caches the
+  last known port while the gateway is absent from ARP/FDB, and never acts on
+  the `lan*` fallback guess).
+- Disabled downlink ports (`switch.port.<p>.status=disabled` or
+  `switch.port.<p>.opmode=disabled`) are removed from `br-lan` even when
+  `switch.status` is not enabled, and recorded in `br-lan`'s
+  `uow_removed_ports` UCI list option so they commit and roll back with
+  `/etc/config/network`. Only ports recorded there (or left in legacy
+  `uowvlan*` bridges) are restored to `br-lan` when no longer disabled,
+  unless referenced elsewhere in UCI.
+- When `switch.status=enabled`, `switch.vlan.status=enabled`, and at least
+  one active downlink port carries a non-1 VLAN or is excluded from VLAN 1,
+  `br-lan` switches to OpenWrt `bridge-vlan` (`vlan_filtering=1`) and
+  `network.lan` uses `br-lan.1` so DSA switches (such as `qca8k`) keep all
+  ports in one hardware bridge rather than splitting ports across separate
+  non-VLAN-filtering bridges. Per-VLAN `network.uowbv<vid>` (`bridge-vlan`)
+  sections configure `<uplink>:u*` on VLAN 1, `<uplink>:t` on tagged VLANs,
+  and `<ifname>:u*` / `<ifname>:t` on downlink ports; Wi-Fi VLAN bridges
+  (`br-uow<vid>`) attach to `br-lan.<vid>` while wired-only VLANs are
+  hardware-switched inside `br-lan`. If `br-lan` already has non-`uow`
+  `bridge-vlan` sections or another UCI section uses `br-lan` directly,
+  `bridge-vlan` management is skipped with a note (while preserving
+  `br-lan.<vid>` Wi-Fi VLAN ports if `vlan_filtering=1` is already active).
+  The known uplink port is never removed from `br-lan` or VLAN 1.
+- `uow*` (`uow<vid>`, `uowvlan<vid>`, `uowbv<vid>`) sections are deleted
+  again when the VLAN goes away, and disabling `switch.vlan.status` or
+  returning all downlink ports to VLAN 1 reverts `br-lan` (`vlan_filtering`
+  removed, `network.lan` back on `br-lan`, Wi-Fi bridges back on
+  `<port>.<vid>`).
 
 ### Not built
 
 - VLAN on the mesh uplink (`vwireap<N>.<vid>`).
 - VLAN on a secondary cable port (`eth1.<vid>`).
 - Per-client VLANs from RADIUS.
+- Tagged VLAN 1 on downlink ports (kept untagged on `br-lan` with a note).
+- Older OpenWrt releases that use legacy `network.lan.ifname='br-lan'` or
+  `swconfig` instead of DSA `bridge-vlan` (skipped with a note).
+- Older UniFi Network controller versions that do not emit the
+  `switch.vlan.*` / `switch.port.*` `system_cfg` keys verified on Network
+  11.0.99.
 
 ## Guest WLANs and the guest portal
+
+Guest policy is tied to the controller's paired wireless and AAA row. Runtime
+selection uses the SSID and radio name, so reusing a controller VAP name on
+another SSID does not carry guest filtering to that WLAN. Rate limits and
+band steering use a VAP name only when it resolves to one WLAN identity.
+Conflicting rate profiles for a single interface are skipped and logged.
+
+Ethernet switch-port overrides are detected separately from WLAN VLAN trunks.
+An active per-port request is reported as pending in status and preflight until
+the target's switch backend can apply it.
 
 Code: `internal/translate/guest.go`, `internal/openwrt/guest.go`,
 `internal/device/portal.go`.
@@ -1027,9 +1205,13 @@ WLAN's network (`ft_iface`, OpenWrt's default).
   floods nothing into that port.
 
 The pair (`uowft0`/`uowfp0`, one per bridge) is made by the daemon at run
-time with netlink and removed when it stops. Every 15 seconds the daemon
-reads hostapd's running configuration again and repairs the port if a
-network reload took it out of the bridge. Translating needs no key.
+time with netlink and removed when it stops. When `ft_iface` is a bridge
+VLAN subinterface (such as `br-lan.1` under `vlan_filtering=1`), the veth
+port attaches to the parent bridge with that VLAN marked PVID + untagged
+while the tap socket stays on `br-lan.1`. Every 15 seconds the daemon reads
+hostapd's running configuration again and repairs the port if a network
+reload took it out of the bridge or recreated the VLAN subinterface.
+Translating needs no key.
 
 **Why this layout.** The other way to do it is to point hostapd at a veth
 of its own (`ft_iface` in the Wi-Fi configuration) and relay between that
@@ -1085,3 +1267,5 @@ OpenWrt 25.12.6 (TP-Link OnHub) and a UniFi Express 7, WPA2/WPA3 WLAN:
 
 Switch: `option ft_relay '0'` in `/etc/config/unifi-openwrt`;
 `option ft_verbose '1'` logs every relayed frame.
+
+The runtime status field `unresolved_rate_limits` counts controller limit rows with ambiguous aliases, conflicting rates, or missing live WLAN interfaces. LuCI displays the count when it is positive.

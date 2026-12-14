@@ -62,3 +62,19 @@ func TestNeighboursFromFDB(t *testing.T) {
 		t.Errorf("ARP alone should not find the parent, got %q", got)
 	}
 }
+
+func TestMeshDownlinkFields(t *testing.T) {
+	info := InfoFromCfg("mesh.status=enabled\nmesh.essid=vwire-test\nwireless.1.ssid=vwire-test\nwireless.1.devname=vwireap1\nwireless.1.parent=wifi0\nwireless.1.status=enabled\nwireless.1.usage=downlink\nwireless.1.vwire=enabled\nwireless.1.wds=enabled\n")
+	s := &Snapshot{Radios: []Radio{{Band: "na", Channel: 44, VAPs: []Radio{{
+		Mode: "Master", SSID: "vwire-test", BSSID: "02:00:00:00:00:01",
+		Stations: []Station{{MAC: "02:00:00:00:00:02", RxPackets: 5}, {MAC: "02:00:00:00:00:03", RxPackets: 6}},
+	}}}}}
+	fields := s.Fields(nil, info, nil)
+	rows, ok := fields["vwire_vap_table"].([]map[string]any)
+	if !ok || len(rows) != 1 || rows[0]["num_sta"] != 2 || rows[0]["usage"] != "downlink" {
+		t.Fatalf("unexpected mesh table: %v", fields["vwire_vap_table"])
+	}
+	if fields["num_sta"] != 0 || fields["uplink"] != "eth0" {
+		t.Fatalf("mesh children must not change user count or uplink")
+	}
+}

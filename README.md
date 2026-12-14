@@ -18,6 +18,34 @@ Run an Askey SBE1V1K on OpenWrt and see its radios, clients and Ethernet links i
 
 **Known limits.** UniFi can retain a wired client on a LAN port and still draw it below the upstream switch or gateway. The `U7PRO` profile lacks the switch functionality used by in-wall models. The controller decides when links animate. AirView is unavailable. OpenWrt remains the source of hardware information.
 
+## Integrated fork improvements
+
+This fork combines the outstanding work reviewed from mucnet, girthub,
+aidanrigoni and rbferreira. [Provenance and integration notes](docs/fork-integration.md)
+record the pinned source commits, overlaps and validation limits.
+
+| Feature | `main` | `develop` |
+| --- | --- | --- |
+| Measured Askey telemetry, WAN LLDP, 4×4 5/6 GHz and Ethernet capabilities | Enabled | Enabled |
+| Atomic controller-state writes, bounded history, cached configuration parsing and inform timing | Enabled | Enabled |
+| `uow -doctor`, `-status`, `-temperature`, optional LuCI diagnostics | Available | Available |
+| Stable port numbering and legacy-switch telemetry | Available | Available |
+| UniFi configuration, port VLANs, RADIUS, guest portal, mesh, FT relay and LED/SNMP control | Rejected | Explicit opt-in |
+| Persistent provisioning rollback and boot recovery | Inactive | Required for OpenWrt apply |
+| Experimental Apple AirPort/NetBSD backend | Telemetry only | Optional control; no new hardware validation |
+
+Both branches preserve telemetry service defaults. The `develop` CLI also
+starts with telemetry mode enabled. A development service requires
+`telemetry_only=0` and `apply=1` before UniFi can change OpenWrt. Portal,
+mesh and FT remain separate opt-in settings. Use `main` on the existing APs.
+
+The optional LuCI package exposes status, cached diagnostics and bounded logs.
+Its management controls are unavailable with a main-branch binary. The doctor
+reports the installed Wi-Fi package, visible hostapd ubus objects and sockets,
+physical ports and whether a WAN LLDP neighbor advertises the default gateway.
+Temperature support here is local diagnostics; it does not create an AirView
+or temperature panel in UniFi.
+
 ## Before installing
 
 This project targets the OpenWrt board ID `askey,sbe1v1k` on `qualcommbe/ipq95xx`. It does not flash OpenWrt. You need an existing, working AP with `wan` bridged into `br-lan`, SSH access and an accessible UniFi Network controller. Check the AP first.

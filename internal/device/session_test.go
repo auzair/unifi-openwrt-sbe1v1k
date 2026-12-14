@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -78,6 +79,46 @@ func TestFullProvisioningSavesButDoesNotLogSystemCfg(t *testing.T) {
 		if strings.Contains(e, "SECRET") || strings.Contains(e, "HomeWiFi") {
 			t.Errorf("event leaks system_cfg values: %s", e)
 		}
+	}
+}
+
+func TestConfigDeduplicatesAndFailsClosed(t *testing.T) {
+	x := newSession(t)
+	msg := `{"_type":"setparam","cfgversion":"v1","system_cfg":"radio.1.phyname=wifi0"}`
+	if !handle(t, x, msg).ConfigChanged {
+		t.Fatal("first config not reported changed")
+	}
+	if handle(t, x, msg).ConfigChanged {
+		t.Fatal("identical config reported changed")
+	}
+	files, err := os.ReadDir(filepath.Join(x.StateDir, "system_cfg.history"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("history: %v %v", files, err)
+	}
+	// Block the atomic temporary path. A failed save must not acknowledge
+	// the new version or apply the old cached file as if it were the new one.
+	if err := os.Mkdir(filepath.Join(x.StateDir, "system_cfg.txt.tmp"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x.Handle([]byte(`{"_type":"setparam","cfgversion":"v2","system_cfg":"radio.1.phyname=wifi1"}`), time.Now()); err == nil {
+		t.Fatal("failed save accepted")
+	}
+	if x.S.CfgVersion != "v1" {
+		t.Fatalf("acknowledged unsaved version: %s", x.S.CfgVersion)
+	}
+}
+
+func TestHistoryByteBudget(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"20260101-000001-a.txt", "20260101-000002-b.txt", "20260101-000003-c.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), make([]byte, 128*1024), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pruneHistory(dir, 20)
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 2 || files[0].Name() != "20260101-000002-b.txt" {
+		t.Fatalf("retained %v %v", files, err)
 	}
 }
 

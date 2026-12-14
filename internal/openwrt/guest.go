@@ -13,17 +13,25 @@ import (
 	"github.com/auzair/unifi-openwrt-sbe1v1k/internal/translate"
 )
 
-// IfnamesByDevname maps the controller's VAP devnames (wifi0ap5) to the AP's
-// interfaces (phy0-ap2), through system_cfg's ssid|radio -> devname.
-func (s *Snapshot) IfnamesByDevname(info CfgInfo) map[string]string {
-	m := map[string]string{}
+// APInterfacesByWLAN maps the live AP interface by SSID and radio name.
+func (s *Snapshot) APInterfacesByWLAN() map[translate.WLANKey]string {
+	m := map[translate.WLANKey]string{}
+	ambiguous := map[translate.WLANKey]bool{}
 	for i, r := range s.Radios {
 		radio := fmt.Sprintf("wifi%d", i)
 		for _, v := range r.VAPs {
-			if d := info.DevName[v.SSID+"|"+radio]; d != "" {
-				m[d] = v.Iface
+			if v.Mode != "Master" || v.SSID == "" || v.Iface == "" {
+				continue
 			}
+			key := translate.WLANKey{SSID: v.SSID, Radio: radio}
+			if old, exists := m[key]; exists && old != v.Iface {
+				ambiguous[key] = true
+			}
+			m[key] = v.Iface
 		}
+	}
+	for key := range ambiguous {
+		delete(m, key)
 	}
 	return m
 }
@@ -154,7 +162,7 @@ func (cl *Client) SetGuest(ifnames []string, g translate.Guest) error {
 	}
 	// the LAN's DNS servers and gateway as the AP learnt them; the bridge
 	// MAC and address (for the DNS redirect)
-	out, err := cl.Run(`sed -n 's/^nameserver \([0-9.]*\)$/\1/p' /tmp/resolv.conf.d/resolv.conf.auto 2>/dev/null; ip -4 route show default | sed -n 's/^default via \([0-9.]*\).*/\1/p'; echo "mac $(cat /sys/class/net/br-lan/address)"; echo "ip $(ip -4 addr show br-lan | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -1)"`)
+	out, err := cl.Run(`sed -n 's/^nameserver \([0-9.]*\)$/\1/p' /tmp/resolv.conf.d/resolv.conf.auto 2>/dev/null; ip -4 route show default | sed -n 's/^default via \([0-9.]*\).*/\1/p'; echo "mac $(cat /sys/class/net/br-lan/address)"; echo "ip $({ ip -4 addr show br-lan.1 2>/dev/null; ip -4 addr show br-lan; } | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -1)"`)
 	if err != nil {
 		return err
 	}

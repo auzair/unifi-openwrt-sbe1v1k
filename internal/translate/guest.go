@@ -4,14 +4,17 @@ package translate
 
 import (
 	"net/url"
-	"sort"
 )
+
+// WLANKey identifies a controller WLAN instance without using its virtual
+// interface name, which some controller profiles reuse across SSIDs.
+type WLANKey struct{ SSID, Radio string }
 
 // Guest is what the controller wants for guest WLANs: the VAP devnames
 // (aaa.N.is_guest) and the address ranges guests may not reach (ipset
 // guest_restricted) except PreAllow (ipset guest_pre_allow).
 type Guest struct {
-	Devnames   []string
+	WLANs      []WLANKey
 	Restricted []string
 	PreAllow   []string
 	// captive portal (redirector section): unauthorized guests' web traffic
@@ -24,15 +27,26 @@ type Guest struct {
 // GuestPolicy reads the guest VAPs and ipsets from system_cfg.
 func GuestPolicy(cfg Cfg) Guest {
 	var g Guest
-	seen := map[string]bool{}
-	for _, n := range indices(cfg, "aaa") {
-		p := "aaa." + n + "."
-		if cfg[p+"is_guest"] == "true" && cfg[p+"status"] != "disabled" && cfg[p+"devname"] != "" && !seen[cfg[p+"devname"]] {
-			seen[cfg[p+"devname"]] = true
-			g.Devnames = append(g.Devnames, cfg[p+"devname"])
+	seen := map[WLANKey]bool{}
+	for _, n := range indices(cfg, "wireless") {
+		w, a := "wireless."+n+".", "aaa."+n+"."
+		if cfg[a+"is_guest"] != "true" || cfg[a+"status"] == "disabled" || cfg[w+"status"] == "disabled" ||
+			cfg[w+"usage"] == "uplink" || cfg[w+"vwire"] == "enabled" || cfg[w+"vport"] == "enabled" {
+			continue
+		}
+		if d := cfg[a+"devname"]; d != "" && cfg[w+"devname"] != d {
+			continue
+		}
+		ssid := cfg[w+"ssid"]
+		if ssid == "" {
+			ssid = cfg[a+"ssid"]
+		}
+		key := WLANKey{SSID: ssid, Radio: cfg[w+"parent"]}
+		if key.SSID != "" && key.Radio != "" && !seen[key] {
+			seen[key] = true
+			g.WLANs = append(g.WLANs, key)
 		}
 	}
-	sort.Strings(g.Devnames)
 	for _, n := range indices(cfg, "ipset") {
 		p := "ipset." + n + "."
 		var vals []string
@@ -53,7 +67,7 @@ func GuestPolicy(cfg Cfg) Guest {
 			g.Portal, g.PortalURL, g.PortalHost = true, cfg["redirector.url"], u.Hostname()
 		}
 	}
-	if len(g.Devnames) > 0 && len(g.Restricted) == 0 {
+	if len(g.WLANs) > 0 && len(g.Restricted) == 0 {
 		// the controller's default (RFC1918 + multicast)
 		g.Restricted = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4"}
 	}

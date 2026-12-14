@@ -1,0 +1,14 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Restore pending network/wireless files before netifd starts (START=20).
+START=17
+start() { :; }
+boot() {
+	[ -e /etc/unifi-openwrt/rollback/pending ] || return 0
+	if /usr/libexec/uow-rollback boot; then
+		logger -t unifi-openwrt 'recovered interrupted provisioning; apply disabled'
+	else
+		logger -t unifi-openwrt 'persistent rollback failed; provisioning disabled until recovery'
+		uci set unifi-openwrt.main.apply=0 && uci commit unifi-openwrt
+	fi
+}

@@ -64,3 +64,11 @@ and its continuations jonasevcik/openUF and yesrab/openUF,
 d-malinowski/unifi-openwrt-roaming (802.11r with genuine UniFi APs),
 amd989/unifi-gateway (an emulated UniFi gateway on OpenWrt),
 mcrute/ubntmfi and jk-5/unifi-inform-protocol (inform protocol write-ups).
+
+Fork integration sources (GPL-2.0-or-later unless a retained source header says otherwise):
+- mucnet/unifi-openwrt, revision 441bd10649b45c3d67092aa06605dd059d576497
+- girthub/unifi-openwrt, revision 704c705ddc4546438b83891c9dde22e936efc606
+- aidanrigoni/unifi-openwrt, revision 6ca52f6a1962ce7be67c3a48136cae4b625c91bb
+- rbferreira/unifi-openwrt, revision 39a967e9d0fddbe4a3f77fca1ce67a76b5d5d14e
+See docs/fork-integration.md for provenance, overlaps and integration changes.
+Original source copyright notices are retained, including the AirPort compatibility kit.

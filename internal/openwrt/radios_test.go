@@ -118,6 +118,31 @@ func TestRadiosWithoutWirelessStatus(t *testing.T) {
 	}
 }
 
+func TestIdleRadioCapabilities(t *testing.T) {
+	out := `=== board
+{"hostname":"ap","model":"TP-Link Archer C7 v5","release":{"description":"OpenWrt"}}
+=== wstatus
+{"radio0":{"disabled":false,"config":{"band":"5g","channel":"36","htmode":"VHT80"}},"radio1":{"disabled":false,"config":{"band":"2g","channel":"1","htmode":"HT20"}}}
+=== devphy
+radio0 phy0
+radio1 phy1
+=== wlancaps
+{"phy0":{"info":{"antenna_tx":7,"bands":{"5G":{"vht":true,"max_width":80}}}},"phy1":{"info":{"antenna_tx":7,"bands":{"2G":{"ht":true,"max_width":40}}}}}
+`
+	for _, data := range [][]byte{[]byte(out), Scrub([]byte(out))} {
+		s, err := parseSnapshot(data, time.Time{}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(s.Radios) != 2 || s.Radios[0].NSS != 3 || s.Radios[1].NSS != 3 || !s.Radios[1].VHT || s.Radios[0].VHT {
+			t.Fatalf("radios = %+v", s.Radios)
+		}
+		if d := s.Describe(); d.Gen != 5 || d.NSS != 3 {
+			t.Fatalf("description = %+v", d)
+		}
+	}
+}
+
 // A radio whose iwinfo htmodes include a 160 MHz mode gets has_ht160, the
 // flag the controller needs before it offers 160 MHz.
 func TestHT160(t *testing.T) {

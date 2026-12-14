@@ -74,6 +74,20 @@ func TestLEDScriptSingleColour(t *testing.T) {
 	}
 }
 
+func TestExplicitLEDMapping(t *testing.T) {
+	all := parseLEDs("green:system 1\ngreen:lan1 1\ngreen:usb 1\n")
+	leds, err := selectLEDs(all, "green:system, green:usb,green:usb")
+	if err != nil || len(leds) != 2 || leds[1].Name != "green:usb" {
+		t.Fatalf("mapping = %+v, %v", leds, err)
+	}
+	if _, err := selectLEDs(all, "green:system,missing"); err == nil {
+		t.Fatal("unknown mapping accepted")
+	}
+	if got, _ := selectLEDs(all, ""); len(got) != 1 || got[0].Name != "green:system" {
+		t.Fatalf("default changed: %+v", got)
+	}
+}
+
 func TestRainbow(t *testing.T) {
 	leds := parseLEDs("red:status-0 255\ngreen:status-0 255\nblue:status-0 255\nred:status-1 255\ngreen:status-1 255\nblue:status-1 255\nath10k-phy0 1")
 	if g := rgbGroups(leds); len(g) != 2 || g[0].name != "status-0" {

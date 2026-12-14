@@ -25,4 +25,6 @@ reject 'requires -telemetry-only' -ap local
 reject 'cannot start a guest portal or mesh uplink' -ap local -telemetry-only -mesh-uplink
 reject 'cannot start a guest portal or mesh uplink' -ap local -telemetry-only -portal-listen :8882
 reject 'does not run the FT relay' -ap local -telemetry-only -ft-relay
+reject 'cannot start a guest portal or mesh uplink' -ap local -telemetry-only -apply-snmp
+reject 'cannot start a guest portal or mesh uplink' -ap local -telemetry-only -snmp-temperature
 echo 'Telemetry mode checks passed'

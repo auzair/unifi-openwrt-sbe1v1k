@@ -12,6 +12,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/bits"
 	"net"
@@ -34,12 +35,26 @@ type Target struct {
 	User       string
 	KeyFile    string // private key (the daemon's own)
 	KnownHosts string // known_hosts file with the AP's host key
+	// Platform: "" = OpenWrt; PlatformAirPort = an Apple AirPort base station
+	// over its debug SSH login (see airport.go and airport_apply.go).
+	Platform string
+	// Password: log in with this password instead of the key (the AirPort's
+	// root password is its admin password; it has no authorized_keys).
+	Password string
 }
 
 type Client struct {
-	t  Target
-	mu sync.Mutex
-	c  *ssh.Client
+	// IncludeIdleRadios preserves enabled radios awaiting their first WLAN in management mode.
+	IncludeIdleRadios bool
+	t                 Target
+	mu                sync.Mutex
+	c                 *ssh.Client
+
+	// AirPort LED (airport_led.go): the running Locate blink, and the one-time
+	// note that the LED cannot be turned off.
+	ledMu  sync.Mutex
+	blink  *apBlink
+	ledOff sync.Once
 }
 
 func NewClient(t Target) *Client { return &Client{t: t} }
@@ -48,24 +63,37 @@ func (cl *Client) conn() (*ssh.Client, error) {
 	if cl.c != nil {
 		return cl.c, nil
 	}
-	key, err := os.ReadFile(cl.t.KeyFile)
-	if err != nil {
-		return nil, err
-	}
-	signer, err := ssh.ParsePrivateKey(key)
-	if err != nil {
-		return nil, err
-	}
 	hk, err := knownhosts.New(cl.t.KnownHosts)
 	if err != nil {
 		return nil, err
 	}
-	c, err := ssh.Dial("tcp", cl.t.Addr, &ssh.ClientConfig{
-		User: cl.t.User, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
-		HostKeyCallback: hk, Timeout: 8 * time.Second,
+	conf := &ssh.ClientConfig{
+		User: cl.t.User, HostKeyCallback: hk, Timeout: 8 * time.Second,
 		// Match the key type recorded in known_hosts (OpenSSH stored ed25519).
 		HostKeyAlgorithms: []string{ssh.KeyAlgoED25519},
-	})
+	}
+	if cl.t.Password != "" {
+		conf.Auth = []ssh.AuthMethod{ssh.Password(cl.t.Password)}
+	} else {
+		key, err := os.ReadFile(cl.t.KeyFile)
+		if err != nil {
+			return nil, err
+		}
+		signer, err := ssh.ParsePrivateKey(key)
+		if err != nil {
+			return nil, err
+		}
+		conf.Auth = []ssh.AuthMethod{ssh.PublicKeys(signer)}
+	}
+	if cl.t.Platform == PlatformAirPort {
+		// OpenSSH 5.9 on the base station: RSA host key and the algorithms of
+		// its time, none of which are in the library's defaults.
+		conf.HostKeyAlgorithms = []string{ssh.KeyAlgoRSA}
+		conf.KeyExchanges = []string{"diffie-hellman-group14-sha1"}
+		conf.Ciphers = []string{"aes128-ctr", "aes256-ctr", "aes128-cbc"}
+		conf.MACs = []string{"hmac-sha1"}
+	}
+	c, err := ssh.Dial("tcp", cl.t.Addr, conf)
 	if err != nil {
 		return nil, err
 	}
@@ -76,6 +104,17 @@ func (cl *Client) conn() (*ssh.Client, error) {
 // Run runs one command and returns stdout. The connection is reused and
 // re-dialled after an error.
 func (cl *Client) Run(cmd string) ([]byte, error) {
+	if cl.t.Platform == PlatformAirPort {
+		// Everything else in this package speaks uci, ubus and iwinfo.
+		return nil, ErrAirPort
+	}
+	return cl.run(cmd)
+}
+
+// ErrAirPort is returned for anything but reading an AirPort base station.
+var ErrAirPort = errors.New("not supported on an AirPort base station")
+
+func (cl *Client) run(cmd string) ([]byte, error) {
 	if cl.t.Addr == "local" {
 		return localRun(cmd, nil)
 	}
@@ -136,6 +175,7 @@ for i in $(ubus call iwinfo devices | jsonfilter -e '@.devices[*]'); do
 done
 echo "=== wstatus"; ubus call network.wireless status 2>/dev/null
 echo "=== devphy"; for d in $(uci show wireless 2>/dev/null | sed -n "s/^wireless\.\([A-Za-z0-9_]*\)=wifi-device$/\1/p"); do echo "$d $(ubus call iwinfo info "{\"device\":\"$d\"}" 2>/dev/null | jsonfilter -e "@.phy" 2>/dev/null)"; done
+echo "=== wlancaps"; jsonfilter -i /etc/board.json -e '@.wlan' 2>/dev/null
 for e in $(ls /sys/class/net); do
   [ -e /sys/class/net/$e/phy80211 ] && continue
   case $e in lo|br-*) continue;; esac
@@ -148,8 +188,22 @@ for e in $(ls /sys/class/net); do
   echo "=== linkmodes $e"; ethtool $e 2>/dev/null | sed -n '/Supported link modes:/,/Supported pause frame use:/p'
 done
 echo "=== fdb"; hexdump -v -e '6/1 "%02x" 1/1 " %u" 1/1 " %u" 1/4 " %u" 1/1 " %u" 3/1 "" "\n"' /sys/class/net/br-lan/brforward 2>/dev/null
+if command -v swconfig >/dev/null 2>&1; then
+  echo "=== switchmeta"; jsonfilter -i /etc/board.json -e '@.switch' 2>/dev/null
+  for sw in $(swconfig list | awk '/^Found: / {print $2}'); do
+    echo "=== swconfig $sw"
+    swconfig dev "$sw" show 2>/dev/null | awk '/^[[:space:]]*(Port [0-9]+:|VLAN [0-9]+:|link:|pvid:|vid:|ports:|RxGoodByte[[:space:]]*:|TxByte[[:space:]]*:|arl_table:)/'
+  done
+  # The VLAN of a wired client: the bridge port (<cpu>.<vid>) it was learned on.
+  for f in /sys/class/net/*/brforward; do
+    [ -e "$f" ] || continue
+    b=${f%/brforward}; b=${b##*/}
+    echo "=== brif $b"; for i in /sys/class/net/$b/brif/*; do [ -e "$i/port_no" ] && printf '%s %s\n' "$(cat "$i/port_no")" "${i##*/}"; done
+    echo "=== brfdb $b"; hexdump -v -e '6/1 "%02x" 1/1 " %u" 1/1 " %u" 1/4 " %u" 1/1 " %u" 3/1 "" "\n"' "$f" 2>/dev/null
+  done
+fi
 echo "=== lldp"; lldpctl -f json0 2>/dev/null || true
-echo "=== lan"; ip -4 addr show br-lan; cat /sys/class/net/br-lan/address
+echo "=== lan"; (ip -4 addr show br-lan.1 2>/dev/null; ip -4 addr show br-lan); cat /sys/class/net/br-lan/address
 `
 
 // Snapshot is one reading of the AP.
@@ -185,6 +239,14 @@ type Snapshot struct {
 	// RearUplink: the port number the model gives its rear uplink jack
 	// (models.Model.RearUplinkPort); 0 = the uplink is port 1.
 	RearUplink int
+	// Firmware and Country: the AirPort's own firmware version (acp syVs) and the
+	// country its radio really uses (wl country); empty when not read.
+	Firmware, Country string
+	// Thermal: board temperatures and the fan (AirPort: envstat).
+	Thermal Thermal
+	// PortsOrdered: Ports is the platform's own order of the jacks (AirPort:
+	// the WAN jack first), to be reported as it is, not with the uplink first.
+	PortsOrdered bool
 }
 
 // FDBEntry is one row of the br-lan forwarding database
@@ -245,14 +307,27 @@ type Station struct {
 }
 
 type Port struct {
-	Name, MAC        string
+	Name, MAC string
+	Label     string // what the jack is called when the platform knows ("WAN", "LAN 1"); "" = the port_table names it
+
 	Speed            int
 	SpeedCaps        int    // UniFi speed bitmap, from ethtool Supported link modes
 	Media            string // GE, 2P5GE, or 10GE from the highest supported mode
 	FullDuplex, Up   bool
 	RxBytes, TxBytes int64
 	RxPkts, TxPkts   int64
-	BridgePort       int // port number in br-lan, 0 = not a br-lan member
+	BridgePort       int    // port number in br-lan, 0 = not a br-lan member
+	Switch           string // swconfig switch, empty for Linux interfaces
+	SwitchPort       int
+	SwitchMACs       []string       // learned addresses; age and VLAN are not exported by all drivers
+	SwitchVLAN       int            // sole untagged VLAN, zero if ambiguous
+	SwitchCPU        []string       // Linux interfaces facing the hardware switch
+	SwitchCPUPort    int            // hardware port number when there is exactly one CPU port
+	SwitchNativeVLAN int            // untagged PVID confirmed on this jack and tagged at CPU
+	SwitchVLANSlots  map[int]int    // live table slot -> VLAN ID
+	SwitchVLANPorts  map[int]string // live table slot -> port memberships
+	SwitchTrunkVLANs []int          // VLANs tagged on both this jack and the sole CPU port
+	SwitchMACVLAN    map[string]int // VLAN of a learned address, from the bridge FDB of <cpu>.<vid>
 }
 
 // parseLinkModes translates ethtool's supported Ethernet modes into the
@@ -323,15 +398,26 @@ func sortVAPs(v []Radio) {
 
 // Collect reads the AP once.
 func (cl *Client) Collect() (*Snapshot, error) {
+	if cl.t.Platform == PlatformAirPort {
+		out, err := cl.run(airportScript)
+		if err != nil {
+			return nil, err
+		}
+		return ParseAirPort(out, time.Now())
+	}
 	out, err := cl.Run(collectScript)
 	if err != nil {
 		return nil, err
 	}
-	return Parse(out, time.Now())
+	return parseSnapshot(out, time.Now(), cl.IncludeIdleRadios)
 }
 
 // Parse turns collectScript output into a Snapshot (separate for tests).
 func Parse(out []byte, now time.Time) (*Snapshot, error) {
+	return parseSnapshot(out, now, false)
+}
+
+func parseSnapshot(out []byte, now time.Time, includeIdle bool) (*Snapshot, error) {
 	secs := sections(out)
 	s := &Snapshot{Time: now, ARP: map[string]string{}}
 
@@ -380,7 +466,7 @@ func Parse(out []byte, now time.Time) (*Snapshot, error) {
 	lan := string(secs.get("lan"))
 	for _, line := range strings.Split(lan, "\n") {
 		f := strings.Fields(line)
-		if len(f) >= 2 && f[0] == "inet" {
+		if s.IP == "" && len(f) >= 2 && f[0] == "inet" {
 			if ip, n, err := net.ParseCIDR(f[1]); err == nil {
 				s.IP = ip.String()
 				s.Netmask = net.IP(n.Mask).String()
@@ -417,6 +503,7 @@ func Parse(out []byte, now time.Time) (*Snapshot, error) {
 		}
 	}
 	s.FDB = parseFDB(secs.get("fdb"))
+	s.Ports = withLegacySwitches(s.Ports, secs)
 	s.LLDP = parseLLDP(secs.get("lldp"))
 	// Group interfaces into radios: one radio per wifi-device when the
 	// status names the interface's wifi-device, else one per phy. A
@@ -424,8 +511,9 @@ func Parse(out []byte, now time.Time) (*Snapshot, error) {
 	// GHz) has several wifi-devices on one phy; grouping by phy alone made
 	// it one radio, and the controller's WLANs on the other bands were
 	// dropped as "radio not on this AP".
-	devs := parseWirelessStatus(secs.get("wstatus"))
-	devs = ifacesByPhy(devs, parseDevPhy(secs.get("devphy")), s.Radios)
+	devs := wirelessStatus(secs.get("wstatus"), includeIdle)
+	devPhy := parseDevPhy(secs.get("devphy"))
+	devs = ifacesByPhy(devs, devPhy, s.Radios)
 	var radios []Radio
 	idx := map[string]int{}
 	for _, r := range s.Radios {
@@ -444,6 +532,7 @@ func Parse(out []byte, now time.Time) (*Snapshot, error) {
 		sortVAPs(radios[i].VAPs)
 	}
 	s.Radios = withDevices(radios, devs)
+	fillIdleRadioCaps(s.Radios, devPhy, secs.get("wlancaps"))
 	if off := offDevices(secs.get("wstatus")); len(s.Radios) < len(devs)+len(off) {
 		s.OffRadios = off // (fewer radios than wifi-devices: none of them is seen through a leftover interface)
 	}
@@ -457,6 +546,44 @@ func Parse(out []byte, now time.Time) (*Snapshot, error) {
 		return a.Section != "" && b.Section != "" && a.Section < b.Section
 	})
 	return s, nil
+}
+
+// fillIdleRadioCaps reads hardware capabilities even when iwinfo has no AP
+// interface to query. Match both wiphy and band, since a wiphy may serve
+// several bands. Leave active interfaces and old boards without metadata alone.
+func fillIdleRadioCaps(radios []Radio, devPhy map[string]string, b []byte) {
+	var caps map[string]struct {
+		Info struct {
+			AntennaTX uint64 `json:"antenna_tx"`
+			Bands     map[string]struct {
+				VHT, HE  bool
+				MaxWidth int `json:"max_width"`
+			}
+		}
+	}
+	if json.Unmarshal(b, &caps) != nil {
+		return
+	}
+	bandNames := map[string]string{"ng": "2G", "na": "5G", "6e": "6G"}
+	for i := range radios {
+		r := &radios[i]
+		if len(r.VAPs) != 0 {
+			continue
+		}
+		phy := devPhy[r.Section]
+		c, ok := caps[phy]
+		if !ok || phy == "" {
+			continue
+		}
+		band, ok := c.Info.Bands[bandNames[r.Band]]
+		if !ok {
+			continue
+		}
+		r.Phy = phy
+		r.NSS = bits.OnesCount64(c.Info.AntennaTX)
+		r.VHT, r.HE = band.VHT, band.HE
+		r.W160 = band.MaxWidth >= 160
+	}
 }
 
 // parseFDB reads the hexdump of brforward: "mac port_no is_local ageing
@@ -489,6 +616,10 @@ type wifiDevice struct {
 }
 
 func parseWirelessStatus(b []byte) []wifiDevice {
+	return wirelessStatus(b, false)
+}
+
+func wirelessStatus(b []byte, includeIdle bool) []wifiDevice {
 	var st map[string]struct {
 		Disabled bool `json:"disabled"`
 		Config   struct {
@@ -507,7 +638,7 @@ func parseWirelessStatus(b []byte) []wifiDevice {
 		band := name[r.Config.Band]
 		// A wifi-device can report up on a shared wiphy while every BSS
 		// attached to it is disabled in UCI. It has no interface to report.
-		if r.Disabled || band == "" || len(r.Interfaces) == 0 {
+		if r.Disabled || band == "" || (!includeIdle && len(r.Interfaces) == 0) {
 			continue
 		}
 		d := wifiDevice{Section: sec, Band: band, Channel: int(atoi(r.Config.Channel)), Width: 20}

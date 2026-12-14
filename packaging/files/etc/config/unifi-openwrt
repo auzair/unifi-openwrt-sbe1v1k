@@ -7,3 +7,10 @@ config unifi 'main'
 	option uplink_port 'wan'
 	# Match existing OpenWrt SSIDs to UniFi WLAN short IDs.
 	# option wlan_ids 'Example=2'
+
+	# Existing configurations retain telemetry-only service behavior.
+	option telemetry_only '1'
+	option apply '0'
+	option history_keep '3'
+	option inform_every '0'
+	option inform_trace '0'

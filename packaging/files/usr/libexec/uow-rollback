@@ -1,0 +1,72 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Durable, single-transaction journal. The root override is for offline tests.
+set -eu
+umask 077
+root=${UOW_ROLLBACK_ROOT:-}
+dir="$root/etc/unifi-openwrt/rollback"
+journal="$dir/pending"
+lock="$root/tmp/uow-rollback.lock"
+mkdir -p "$dir"
+mkdir "$lock" || { echo 'rollback transaction busy' >&2; exit 1; }
+trap 'rmdir "$lock"' EXIT
+valid_id() { case "$1" in ''|*[!0-9A-Za-z-]*) return 1;; esac; [ "${#1}" -le 40 ]; }
+valid_pkg() { case "$1" in network|wireless|system) return 0;; *) return 1;; esac; }
+read_journal() {
+	[ -f "$journal" ] || return 1
+	id=$(sed -n '1p' "$journal")
+	valid_id "$id" || return 2
+	packages=$(sed -n '2p' "$journal")
+	[ -n "$packages" ] || return 2
+	for p in $packages; do valid_pkg "$p" || return 2; done
+}
+clear_journal() {
+	# Persist the decision before deleting any recovery copies.
+	rm -f "$journal"
+	sync
+	for p in $packages; do rm -f "$root/etc/config/$p.pre-unifi-$id"; done
+}
+case "${1:-}" in
+prepare)
+	[ "$#" -ge 3 ] || exit 2
+	[ -n "$root" ] || [ -x /etc/rc.d/S17unifi-openwrt-recover ] || { echo 'boot recovery not enabled' >&2; exit 1; }
+	id=$2; shift 2; valid_id "$id" || exit 2
+	[ ! -e "$journal" ] || { echo 'unconfirmed provisioning transaction exists' >&2; exit 1; }
+	packages="$*"
+	for p in "$@"; do valid_pkg "$p" || exit 2; done
+	for p in "$@"; do
+		cp -p "$root/etc/config/$p" "$root/etc/config/$p.pre-unifi-$id"
+	done
+	printf '%s\n%s\n' "$id" "$packages" > "$journal.new"
+	sync
+	mv "$journal.new" "$journal"
+	sync
+	;;
+confirm)
+	[ "$#" -eq 2 ] || exit 2
+	read_journal || exit 1
+	[ "$id" = "$2" ] || exit 1
+	clear_journal
+	;;
+restore|boot)
+	mode=$1
+	if [ ! -e "$journal" ]; then [ "$mode" = boot ] && exit 0; exit 3; fi
+	read_journal || exit 1
+	if [ "$mode" = restore ] && [ "$id" != "${2:-}" ]; then exit 3; fi
+	# Check all backups before the first write. Keep the journal on failure.
+	for p in $packages; do [ -f "$root/etc/config/$p.pre-unifi-$id" ] || exit 1; done
+	for p in $packages; do
+		[ -n "$root" ] || uci -q revert "$p" || true
+		cp -p "$root/etc/config/$p.pre-unifi-$id" "$root/etc/config/$p.uow-restore"
+		mv "$root/etc/config/$p.uow-restore" "$root/etc/config/$p"
+	done
+	if [ "$mode" = boot ] && [ -z "$root" ]; then
+		uci set unifi-openwrt.main.apply=0
+		uci commit unifi-openwrt
+	fi
+	sync
+	clear_journal
+	if [ "$mode" = boot ]; then echo 'recovered interrupted provisioning'; else echo "$packages"; fi
+	;;
+*) exit 2;;
+esac

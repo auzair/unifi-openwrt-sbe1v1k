@@ -219,12 +219,13 @@ type Reply struct {
 
 // Outcome tells the loop what happened and what to do next.
 type Outcome struct {
-	Events    []string      // human log lines (no secrets)
-	Interval  time.Duration // 0 = keep the current interval
-	Immediate bool          // inform again right away
-	Changed   bool          // state changed: save it
-	Reset     bool          // controller sent setdefault (device was removed)
-	Actions   []string      // for a real AP: "reboot", "led:on", "led:off", "locate:on", "locate:off"
+	Events        []string      // human log lines (no secrets)
+	Interval      time.Duration // 0 = keep the current interval
+	Immediate     bool          // inform again right away
+	Changed       bool          // state changed: save it
+	ConfigChanged bool          // new system_cfg contents persisted successfully
+	Reset         bool          // controller sent setdefault (device was removed)
+	Actions       []string      // for a real AP: "reboot", "led:on", "led:off", "locate:on", "locate:off"
 	// ServerTime is the controller's clock from the reply (zero = not sent).
 	ServerTime time.Time
 }
@@ -263,7 +264,9 @@ func (x *Session) Handle(js []byte, now time.Time) (Outcome, error) {
 		o.Immediate = r.Immediate != 0
 		o.Events = append(o.Events, fmt.Sprintf("noop interval=%d immediate=%d", r.Interval, r.Immediate))
 	case "setparam":
-		x.setparam(r, now, &o)
+		if err := x.setparam(r, now, &o); err != nil {
+			return Outcome{}, err
+		}
 	case "upgrade":
 		x.upgrade(r.Version, r.URL, now, &o)
 	case "reboot":
@@ -295,7 +298,20 @@ func (x *Session) Handle(js []byte, now time.Time) (Outcome, error) {
 	return o, nil
 }
 
-func (x *Session) setparam(r Reply, now time.Time, o *Outcome) {
+func (x *Session) setparam(r Reply, now time.Time, o *Outcome) error {
+	if r.SystemCfg != "" {
+		path := filepath.Join(x.StateDir, "system_cfg.txt")
+		prior, err := os.ReadFile(path)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("read cached system_cfg: %w", err)
+		}
+		if string(prior) != r.SystemCfg {
+			if err := saveConfig(path, r.SystemCfg); err != nil {
+				return fmt.Errorf("save system_cfg: %w", err)
+			}
+			o.ConfigChanged = true
+		}
+	}
 	var cv, authkey, gcm, informURL string
 	var keys []string
 	for _, line := range strings.Split(r.MgmtCfg, "\n") {
@@ -367,17 +383,20 @@ func (x *Session) setparam(r Reply, now time.Time, o *Outcome) {
 		ev += " GCM on"
 	}
 	if r.SystemCfg != "" {
-		x.S.SystemCfgN = len(r.SystemCfg)
-		o.Changed = true
-		path := filepath.Join(x.StateDir, "system_cfg.txt")
-		if err := os.WriteFile(path, []byte(r.SystemCfg), 0o600); err != nil {
-			ev += " (saving system_cfg failed: " + err.Error() + ")"
+		if x.S.SystemCfgN != len(r.SystemCfg) {
+			o.Changed = true
 		}
-		// keep every version, to see what the controller changed
-		hist := filepath.Join(x.StateDir, "system_cfg.history")
-		os.MkdirAll(hist, 0o700)
-		os.WriteFile(filepath.Join(hist, time.Now().Format("20060102-150405")+"-"+x.S.CfgVersion+".txt"), []byte(r.SystemCfg), 0o600)
-		pruneHistory(hist, HistoryKeep)
+		x.S.SystemCfgN = len(r.SystemCfg)
+		if o.ConfigChanged {
+			if HistoryKeep > 0 {
+				// Store changed contents only. Hash the version for a safe filename.
+				hist := filepath.Join(x.StateDir, "system_cfg.history")
+				os.MkdirAll(hist, 0o700)
+				version := sha256.Sum256([]byte(x.S.CfgVersion))
+				os.WriteFile(filepath.Join(hist, now.Format("20060102-150405")+fmt.Sprintf("-%x.txt", version[:8])), []byte(r.SystemCfg), 0o600)
+			}
+		}
+		PruneConfigHistory(x.StateDir)
 		ev += fmt.Sprintf(" system_cfg %d bytes saved (not applied), sections=%v", len(r.SystemCfg), sections(r.SystemCfg))
 		if x.KnownSection != nil {
 			for _, sec := range sections(r.SystemCfg) {
@@ -409,6 +428,7 @@ func (x *Session) setparam(r Reply, now time.Time, o *Outcome) {
 	if x.sameParams == 3 {
 		o.Events = append(o.Events, "the controller repeats the same setparam: informing at the normal interval")
 	}
+	return nil
 }
 
 // sections lists the top-level keys of system_cfg (e.g. "aaa", "radio",
@@ -669,22 +689,49 @@ func (x *Session) setBlocked(list []string, o *Outcome) {
 
 // HistoryKeep is how many system_cfg versions are kept (on an AP the state
 // directory is on flash: it must not grow).
-var HistoryKeep = 20
+var HistoryKeep = 3
+
+// PruneConfigHistory caps historical snapshots; the current config is never
+// removed. The byte limit also protects unusually large site configurations.
+func PruneConfigHistory(stateDir string) {
+	pruneHistory(filepath.Join(stateDir, "system_cfg.history"), HistoryKeep)
+}
+
+func saveConfig(path, content string) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
+		return err
+	}
+	defer os.Remove(tmp)
+	return os.Rename(tmp, path)
+}
 
 // pruneHistory keeps the newest n files in dir (names sort by time).
 func pruneHistory(dir string, n int) {
 	es, err := os.ReadDir(dir)
-	if err != nil || len(es) <= n {
+	if err != nil {
 		return
 	}
 	var names []string
+	sizes := map[string]int64{}
 	for _, e := range es {
-		if !e.IsDir() {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".txt") {
+			info, err := e.Info()
+			if err != nil || !info.Mode().IsRegular() {
+				continue
+			}
 			names = append(names, e.Name())
+			sizes[e.Name()] = info.Size()
 		}
 	}
 	sort.Strings(names)
-	for _, name := range names[:max(0, len(names)-n)] {
-		os.Remove(filepath.Join(dir, name))
+	var retained int64
+	for i := len(names) - 1; i >= 0; i-- {
+		name := names[i]
+		if len(names)-i > n || retained+sizes[name] > 256*1024 {
+			os.Remove(filepath.Join(dir, name))
+			continue
+		}
+		retained += sizes[name]
 	}
 }

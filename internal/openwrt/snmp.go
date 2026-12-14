@@ -4,6 +4,7 @@ package openwrt
 
 import (
 	"fmt"
+	"net"
 	"regexp"
 	"strings"
 )
@@ -20,6 +21,38 @@ import (
 // are secrets) and procd runs snmpd on it (init script instance "snmp").
 
 const SNMPConf = "/etc/unifi-openwrt/snmpd.conf"
+
+// SNMPTemperature adds a fixed, read-only extension. The output is JSON
+// from the local sensor collector, not an emulated standard sensor MIB.
+func SNMPTemperature(conf string) string {
+	if conf == "" {
+		return ""
+	}
+	return conf + "extend uowTemperature /usr/bin/uow -temperature\n"
+}
+
+// SNMPConfigBound is the explicit independent-provisioning mode. It listens
+// only on the discovered management IPv4 address and refuses missing
+// v1/v2c credentials. An explicitly configured public community is allowed.
+func SNMPConfigBound(cfg map[string]string, addr string) (string, error) {
+	if cfg["snmp.status"] != "enabled" {
+		return "", nil
+	}
+	ip := net.ParseIP(addr)
+	if ip == nil || ip.To4() == nil || ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() {
+		return "", fmt.Errorf("SNMP management IPv4 address unavailable")
+	}
+	v := cfg["snmp.version"]
+	if (v == "" || v == "1_2c" || v == "all") && cfg["snmp.community"] == "" {
+		return "", fmt.Errorf("SNMP community missing from controller configuration")
+	}
+	conf, err := SNMPConfig(cfg)
+	if err != nil || conf == "" {
+		return conf, err
+	}
+	conf = strings.Replace(conf, "agentaddress udp:161,udp6:161", "agentaddress udp:"+ip.String()+":161", 1)
+	return conf, nil
+}
 
 var snmpSafe = regexp.MustCompile(`^[\x21-\x7e]{1,64}$`) // printable, no spaces or quotes trouble below
 
@@ -82,9 +115,9 @@ if [ ! -s "$f.new" ]; then
 	[ -e "$f" ] || { echo same; exit 0; }
 	rm -f "$f"; /etc/init.d/unifi-openwrt reload; echo changed; exit 0
 fi
+[ -x /usr/sbin/snmpd ] || { rm -f "$f.new"; echo nosnmpd; exit 0; }
 if cmp -s "$f.new" "$f"; then rm -f "$f.new"; echo same; exit 0; fi
 mv "$f.new" "$f"
-[ -x /usr/sbin/snmpd ] || { echo nosnmpd; exit 0; }
 /etc/init.d/unifi-openwrt reload
 echo changed`
 	out, err := cl.RunStdin("sh -c "+shQuote(script), []byte(conf))

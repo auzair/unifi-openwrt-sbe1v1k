@@ -1,0 +1,10 @@
+{
+  "luci-app-unifi-openwrt": {
+    "description": "Read UniFi OpenWrt status and configure its local settings",
+    "read": {
+      "uci": ["unifi-openwrt"],
+      "ubus": { "luci.unifi-openwrt": ["status", "models", "diagnostics", "logs"] }
+    },
+    "write": { "uci": ["unifi-openwrt"] }
+  }
+}

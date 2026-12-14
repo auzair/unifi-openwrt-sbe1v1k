@@ -23,6 +23,13 @@ config_get() {
 	case "$3" in
 		inform_url) value=http://192.0.2.1:8080/inform ;;
 		uplink_port) value=${test_port-$4} ;;
+        profile_caps) value=${test_profile-$4} ;;
+        ssh_port) value=${test_ssh-$4} ;;
+        console) value=${test_console-$4} ;;
+        hw_caps) value=${test_hw-$4} ;;
+        telemetry_only) value=${test_telemetry-$4} ;;
+        apply) value=${test_apply-$4} ;;
+        snmp_temperature) value=${test_temperature-$4} ;;
 		wlan_ids) value='Example Guest=3' ;;
 		*) value=$4 ;;
 	esac
@@ -35,6 +42,9 @@ procd_set_param() {
 		shift
 		printf '%s\n' "$@" > args
 	fi
+}
+procd_append_param() {
+    if [ "$1" = command ]; then shift; printf '%s\n' "$@" >> args; fi
 }
 test_enabled=0
 start_service
@@ -55,4 +65,15 @@ if grep -Eq '^-((apply|mesh-uplink|portal-listen)(=|$)|ft-relay(=true)?$)' args;
 	echo 'Unexpected management flag' >&2
 	exit 1
 fi
+test_profile=0 test_ssh=2223 test_console=192.0.2.2 test_hw=16384
+start_service
+for arg in -profile-caps=false :2223 -console 192.0.2.2 -hw-caps 16384; do grep -Fxq -e "$arg" args; done
+test_apply=1
+if start_service 2>/dev/null; then echo 'Accepted apply on main' >&2; exit 1; fi
+unset test_apply
+test_telemetry=0
+if start_service 2>/dev/null; then echo 'Accepted telemetry opt-out on main' >&2; exit 1; fi
+unset test_telemetry
+test_temperature=1
+if start_service 2>/dev/null; then echo 'Accepted SNMP extension on main' >&2; exit 1; fi
 echo 'SBE1V1K service checks passed'

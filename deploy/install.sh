@@ -15,6 +15,8 @@ trap 'rm -rf "$stage"' EXIT
 cp "$binary" "$stage/agent"
 cp packaging/files/etc/init.d/unifi-openwrt "$stage/service"
 cp tools/check-mode.sh "$stage/check-mode.sh"
+cp packaging/files/etc/init.d/unifi-openwrt-recover "$stage/recover"
+cp packaging/files/usr/libexec/uow-rollback "$stage/rollback"
 if [ "$config" != --binary-only ]; then
 	[ -s "$config" ] || { echo 'Missing config' >&2; exit 2; }
 	cp "$config" "$stage/unifi-openwrt"
@@ -39,6 +41,7 @@ COPYFILE_DISABLE=1 tar cf - ./* | ssh "root@$host" '
 	for tool in lldpd lldpctl ethtool iw ubus uci jsonfilter hexdump sha256sum; do
 		command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }
 	done
+	[ ! -e /etc/unifi-openwrt/rollback/pending ] || { echo "Provisioning recovery pending" >&2; exit 1; }
 	stage=$(mktemp -d /tmp/unifi-wrt.XXXXXX)
 	next=""
 	cleanup() {
@@ -88,6 +91,13 @@ COPYFILE_DISABLE=1 tar cf - ./* | ssh "root@$host" '
 		mv unifi-openwrt "$conf"
 		"$init" enable
 	fi
+    mkdir -p /usr/libexec
+    chmod 755 recover rollback
+    mv recover /etc/init.d/unifi-openwrt-recover
+    mv rollback /usr/libexec/uow-rollback
+    case "$("$next" -capabilities)" in
+        *\"management_build\":true*) /etc/init.d/unifi-openwrt-recover enable;;
+    esac
 	mv "$next" "$target"
 	next=""
 	"$init" restart

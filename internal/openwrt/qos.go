@@ -4,13 +4,58 @@ package openwrt
 
 import (
 	"fmt"
+	"sort"
 	"strings"
+
+	"github.com/auzair/unifi-openwrt-sbe1v1k/internal/translate"
 )
 
 // IfLimit is a per-client limit on an AP interface (kbps; 0 = none).
 type IfLimit struct {
 	Ifname           string
 	DownKbps, UpKbps int
+}
+
+// ResolveLimits maps only unique VAP references to live interfaces. When
+// distinct limits target the same interface, neither can safely be assumed
+// to describe all clients there.
+func (s *Snapshot) ResolveLimits(info CfgInfo, limits []translate.VAPLimit) ([]IfLimit, int) {
+	byWLAN := s.APInterfacesByWLAN()
+	byIface := map[string]IfLimit{}
+	conflict := map[string]bool{}
+	counts := map[string]int{}
+	skipped := 0
+	for _, l := range limits {
+		key, ok := info.VAPByDevname[l.Devname]
+		if l.WLAN.SSID != "" {
+			key, ok = l.WLAN, true
+		}
+		if !ok {
+			skipped++
+			continue
+		}
+		iface := byWLAN[key]
+		if iface == "" {
+			skipped++
+			continue
+		}
+		counts[iface]++
+		limit := IfLimit{Ifname: iface, DownKbps: l.DownKbps, UpKbps: l.UpKbps}
+		if old, exists := byIface[iface]; exists && old != limit {
+			conflict[iface] = true
+		}
+		byIface[iface] = limit
+	}
+	var result []IfLimit
+	for iface, limit := range byIface {
+		if conflict[iface] {
+			skipped += counts[iface]
+			continue
+		}
+		result = append(result, limit)
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].Ifname < result[j].Ifname })
+	return result, skipped
 }
 
 // qosRuleset: per-client policing with nftables meters on the bridge (each

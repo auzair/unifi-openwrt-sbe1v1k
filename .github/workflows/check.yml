@@ -1,7 +1,7 @@
 name: Check
 on:
   push:
-    branches: [main]
+    branches: [main, develop, integrate/forks]
   pull_request:
 
 permissions:
@@ -19,3 +19,4 @@ jobs:
         with:
           go-version-file: go.mod
       - run: sh tools/check.sh
+      - run: node tools/test-luci.js

@@ -8,7 +8,7 @@ fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
 export fixture
 mkdir -p "$fixture/bin" "$fixture/etc/config" "$fixture/etc/init.d" \
-	"$fixture/usr/bin" "$fixture/tmp/sysinfo"
+	"$fixture/usr/bin" "$fixture/usr/libexec" "$fixture/tmp/sysinfo"
 touch "$fixture/etc/openwrt_release"
 for tool in lldpd lldpctl ethtool iw ubus jsonfilter hexdump; do
 	ln -s /bin/false "$fixture/bin/$tool"
@@ -27,7 +27,10 @@ test "$1" = root@192.0.2.6
 # sent to SSH. stdin is still the installer's real tar stream.
 printf '%s\n' "$2" | sed \
 	-e 's|/etc/|$fixture/etc/|g' -e 's|/usr/bin/|$fixture/usr/bin/|g' \
+	-e 's|/usr/libexec/|$fixture/usr/libexec/|g' \
+	-e 's|mkdir -p /usr/libexec|mkdir -p $fixture/usr/libexec|' \
 	-e 's|/tmp/|$fixture/tmp/|g' \
+	-e 's|$fixture/etc/init.d/unifi-openwrt-recover enable|echo recover-enable >> "$fixture/actions"|' \
 	-e 's|"$init" enable$|echo enable >> "$fixture/actions"|' \
 	-e 's|"$init" enabled$|grep -qx enable "$fixture/actions"|' \
 	-e 's|"$init" restart$|echo restart >> "$fixture/actions"|' > "$fixture/remote"
@@ -57,6 +60,15 @@ cp "$conf" "$fixture/before"
 install_agent --binary-only || { cat "$fixture/log" >&2; exit 1; }
 cmp "$fixture/before" "$conf"
 cmp "$binary" "$fixture/usr/bin/uow"
+test -x "$fixture/usr/libexec/uow-rollback"
+test -x "$fixture/etc/init.d/unifi-openwrt-recover"
+case "$("$binary" -capabilities)" in
+    *'"management_build":true'*) test "$(grep -cx recover-enable "$fixture/actions")" = 2;;
+    *) ! grep -qx recover-enable "$fixture/actions";;
+esac
+mkdir -p "$fixture/etc/unifi-openwrt/rollback"
+touch "$fixture/etc/unifi-openwrt/rollback/pending"
+refuse --binary-only 'Provisioning recovery pending'
 cmp "$binary" "$fixture"/tmp/unifi-wrt-prev.*/agent
 test "$(grep -cx restart "$fixture/actions")" = 2
 echo 'Offline install and update checks passed'

@@ -9,7 +9,9 @@ pkg=unifi-openwrt-sbe1v1k
 mk=packaging/openwrt/$pkg/Makefile
 
 die() { echo "mkapk: $*" >&2; exit 1; }
-APK=${APK:-$(command -v apk || true)}
+[ "${1-}" != --get-apk ] || { sh tools/get-apk.sh; exit; }
+APK=${APK:-$HOME/.local/opt/apk-tools/bin/apk}
+[ -x "$APK" ] || APK=$(command -v apk || true)
 [ -n "$APK" ] && [ -x "$APK" ] || die "set APK to a host apk-tools 3 executable"
 [ "$#" -eq 0 ] || die "this script builds only for aarch64_cortex-a53"
 [ -f "$mk" ] || die "missing $mk"
@@ -43,12 +45,16 @@ export pkgname="'$pkg'"'
 { echo '#!/bin/sh'; echo 'export PKG_UPGRADE=1'; sed 1d "$work/post-install"; } > "$work/post-upgrade"
 { echo '#!/bin/sh'; echo "$hdr"; echo default_prerm; } > "$work/pre-deinstall"
 { echo '#!/bin/sh'; mkblock postrm; } > "$work/post-deinstall"
-for s in post-install post-upgrade pre-deinstall post-deinstall; do sh -n "$work/$s" || die "bad $s script"; done
+{ echo '#!/bin/sh'; mkblock preinst; } > "$work/pre-install"
+cp "$work/pre-install" "$work/pre-upgrade"
+for s in pre-install pre-upgrade post-install post-upgrade pre-deinstall post-deinstall; do sh -n "$work/$s" || die "bad $s script"; done
 
 # Include only the disabled example configuration and the telemetry service.
 r=$work/root
-mkdir -p "$r/usr/bin" "$r/etc/init.d" "$r/etc/config" "$r/lib/upgrade/keep.d" "$r/lib/apk/packages"
+mkdir -p "$r/usr/libexec" "$r/usr/bin" "$r/etc/init.d" "$r/etc/config" "$r/lib/upgrade/keep.d" "$r/lib/apk/packages"
 install -m 755 packaging/files/etc/init.d/unifi-openwrt "$r/etc/init.d/unifi-openwrt"
+install -m 755 packaging/files/etc/init.d/unifi-openwrt-recover "$r/etc/init.d/unifi-openwrt-recover"
+install -m 755 packaging/files/usr/libexec/uow-rollback "$r/usr/libexec/uow-rollback"
 install -m 600 packaging/files/etc/config/unifi-openwrt "$r/etc/config/unifi-openwrt"
 # conffiles the package does not ship go to sysupgrade's keep list
 echo /etc/unifi-openwrt/ > "$r/lib/upgrade/keep.d/$pkg"
@@ -77,6 +83,8 @@ f=$OUT/${pkg}_${VERSION}_$arch.apk
 	--info "license:$(mkvar PKG_LICENSE)" \
 	--info "origin:$pkg" \
 	--info "depends:lldpd ethtool rpcd-mod-iwinfo jsonfilter iw !unifi-openwrt" \
+	--script "pre-install:$work/pre-install" \
+	--script "pre-upgrade:$work/pre-upgrade" \
 	--script "post-install:$work/post-install" \
 	--script "post-upgrade:$work/post-upgrade" \
 	--script "pre-deinstall:$work/pre-deinstall" \

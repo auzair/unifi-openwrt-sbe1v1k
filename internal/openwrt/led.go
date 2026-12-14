@@ -129,6 +129,8 @@ func channel(l LED, s LEDState, hasRGB, hasColor map[string]bool) (int, bool) {
 		return map[bool]int{true: 255}[l.Color == "blue"], false
 	case s.R == 0 && s.G == 0 && s.B == 0:
 		return 0, false
+	case hasColor["green"]:
+		return map[bool]int{true: 255}[l.Color == "green"], false
 	}
 	return 255, false
 }
@@ -179,20 +181,61 @@ func ledScript(leds []LED, s LEDState) string {
 
 // LEDs lists the AP's status LEDs.
 func (cl *Client) LEDs() ([]LED, error) {
+	return cl.SelectedLEDs("")
+}
+
+// SelectedLEDs uses explicit sysfs names when configured, otherwise the
+// existing status LED heuristic. An invalid mapping fails without touching
+// any LEDs rather than silently selecting the entire device.
+func (cl *Client) SelectedLEDs(mapping string) ([]LED, error) {
 	out, err := cl.Run(`for l in /sys/class/leds/*; do [ -e "$l/brightness" ] && echo "${l##*/} $(cat $l/max_brightness 2>/dev/null)"; done`)
 	if err != nil {
 		return nil, err
 	}
-	leds := statusLEDs(parseLEDs(string(out)))
+	leds, err := selectLEDs(parseLEDs(string(out)), mapping)
+	if err != nil {
+		return nil, err
+	}
 	if len(leds) == 0 {
 		return nil, fmt.Errorf("no LEDs found")
 	}
 	return leds, nil
 }
 
+func selectLEDs(all []LED, mapping string) ([]LED, error) {
+	if mapping == "" {
+		return statusLEDs(all), nil
+	}
+	byName := map[string]LED{}
+	for _, l := range all {
+		byName[l.Name] = l
+	}
+	var selected []LED
+	seen := map[string]bool{}
+	for _, name := range strings.Split(mapping, ",") {
+		name = strings.TrimSpace(name)
+		l, ok := byName[name]
+		if !ok {
+			return nil, fmt.Errorf("LED %q not found", name)
+		}
+		if !seen[name] {
+			selected = append(selected, l)
+			seen[name] = true
+		}
+	}
+	return selected, nil
+}
+
 // ShowLED puts a state on the AP's status LEDs.
 func (cl *Client) ShowLED(s LEDState) error {
-	leds, err := cl.LEDs()
+	return cl.ShowSelectedLED(s, "")
+}
+
+func (cl *Client) ShowSelectedLED(s LEDState, mapping string) error {
+	if cl.IsAirPort() {
+		return cl.airportLED(s)
+	}
+	leds, err := cl.SelectedLEDs(mapping)
 	if err != nil {
 		return err
 	}

@@ -1,0 +1,28 @@
+{
+  "admin/services/unifi-openwrt": {
+    "title": "UniFi OpenWrt",
+    "order": 70,
+    "action": { "type": "firstchild" },
+    "depends": { "acl": ["luci-app-unifi-openwrt"], "uci": { "unifi-openwrt": true } }
+  },
+  "admin/services/unifi-openwrt/status": {
+    "title": "Status",
+    "order": 10,
+    "action": { "type": "view", "path": "unifi-openwrt/status" }
+  },
+  "admin/services/unifi-openwrt/settings": {
+    "title": "Settings",
+    "order": 20,
+    "action": { "type": "view", "path": "unifi-openwrt/settings" }
+  },
+  "admin/services/unifi-openwrt/diagnostics": {
+    "title": "Diagnostics",
+    "order": 30,
+    "action": { "type": "view", "path": "unifi-openwrt/diagnostics" }
+  },
+  "admin/services/unifi-openwrt/logs": {
+    "title": "Logs",
+    "order": 40,
+    "action": { "type": "view", "path": "unifi-openwrt/logs" }
+  }
+}

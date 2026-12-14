@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -21,6 +22,17 @@ import (
 // RunStdin runs a command with the given stdin (used so secrets travel in
 // the session's input, never in a command line).
 func (cl *Client) RunStdin(cmd string, stdin []byte) ([]byte, error) {
+	if cl.t.Platform == PlatformAirPort {
+		// as Run: nothing written for OpenWrt may reach an AirPort (the users
+		// sync would edit its passwd file with -apply)
+		return nil, ErrAirPort
+	}
+	return cl.runStdin(cmd, stdin)
+}
+
+// runStdin is RunStdin without the platform guard: the AirPort applier
+// (airport_apply.go) is the one caller that may reach an AirPort.
+func (cl *Client) runStdin(cmd string, stdin []byte) ([]byte, error) {
 	if cl.t.Addr == "local" {
 		if stdin == nil {
 			stdin = []byte{}
@@ -148,6 +160,19 @@ func liveApplyScript(ops []translate.Op, changed []translate.ACL, keep []string,
 	return batch, strings.Replace(script, wifiReload+"\n", block, 1), nil
 }
 
+// needsBridgeWifiReload reports whether ops change bridge VLAN filtering or
+// network.lan.device (for example br-lan <-> br-lan.1). On OpenWrt 25.12,
+// netifd drops default-network AP interfaces from the bridge across that
+// transition unless wifi reload runs after /etc/init.d/network reload settles.
+func needsBridgeWifiReload(ops []translate.Op) bool {
+	for _, op := range ops {
+		if op.Key == "network.lan.device" || (strings.HasPrefix(op.Key, "network.") && strings.HasSuffix(op.Key, ".vlan_filtering")) {
+			return true
+		}
+	}
+	return false
+}
+
 // applyScript builds the uci batch and the shell script for Apply.
 func applyScript(ops []translate.Op, rollback time.Duration, id string) (string, string, error) {
 	batch, err := UCIBatch(ops)
@@ -159,22 +184,31 @@ func applyScript(ops []translate.Op, rollback time.Duration, id string) (string,
 		p, _, _ := strings.Cut(op.Key, ".")
 		pkgs[p] = true
 	}
-	var backup, restore, commit, reload []string
+	var packages, commit, reload []string
+	withNetwork, withWireless := pkgs["network"], pkgs["wireless"]
+	bridgeWifi := withNetwork && needsBridgeWifiReload(ops)
 	for _, p := range []string{"wireless", "system", "network"} {
 		if !pkgs[p] {
 			continue
 		}
-		backup = append(backup, fmt.Sprintf("cp -p /etc/config/%[1]s /etc/config/%[1]s.pre-unifi-%[2]s", p, id))
-		restore = append(restore, fmt.Sprintf("cp -p /etc/config/%[1]s.pre-unifi-%[2]s /etc/config/%[1]s", p, id))
+		packages = append(packages, p)
 		commit = append(commit, "uci commit "+p)
 		switch p {
 		case "wireless":
-			reload = append(reload, wifiReload)
+			if !withNetwork {
+				reload = append(reload, wifiReload)
+			}
 		case "system":
 			reload = append(reload, "/etc/init.d/system reload; /etc/init.d/sysntpd restart")
 		case "network":
-			// detached: the reload may drop this SSH session
-			reload = append(reload, "(sleep 1; /etc/init.d/network reload) </dev/null >/dev/null 2>&1 &")
+			// detached: the reload may drop this SSH session. When changing
+			// vlan_filtering or network.lan.device, reload Wi-Fi after netifd
+			// settles so AP interfaces re-attach to the rebuilt bridge.
+			if bridgeWifi || withWireless {
+				reload = append(reload, `(trap "" HUP; set +e; sleep 1; /etc/init.d/network reload; sleep 3; `+wifiReload+`) </dev/null >/dev/null 2>&1 &`)
+			} else {
+				reload = append(reload, "(sleep 1; /etc/init.d/network reload) </dev/null >/dev/null 2>&1 &")
+			}
 		}
 		delete(pkgs, p)
 	}
@@ -183,18 +217,21 @@ func applyScript(ops []translate.Op, rollback time.Duration, id string) (string,
 	}
 	rbReload := strings.ReplaceAll(strings.Join(reload, "\n"), "wifi reload", "wifi")
 	script := fmt.Sprintf(`set -e
-%[3]s
+/usr/libexec/uow-rollback prepare %[1]s %[3]s
 cat > /tmp/unifi-rollback-%[1]s.sh <<'RB'
 #!/bin/sh
 sleep %[2]d
 if [ -f /tmp/unifi-ok-%[1]s ]; then
-%[8]s
+%[7]s
 exit 0
 fi
 logger -t unifi-openwrt "apply %[1]s not confirmed: rolling back"
+if /usr/libexec/uow-rollback restore %[1]s; then
 %[4]s
-%[5]s
-%[8]s
+else
+  rc=$?; [ "$rc" = 3 ] || exit "$rc"
+fi
+%[7]s
 RB
 chmod +x /tmp/unifi-rollback-%[1]s.sh
 # the timer must outlive this session; not every image has setsid (a
@@ -205,10 +242,10 @@ else
 	(trap "" HUP; exec sh /tmp/unifi-rollback-%[1]s.sh) </dev/null >/dev/null 2>&1 &
 fi
 uci batch
+%[5]s
 %[6]s
-%[7]s
 echo applied
-`, id, int(rollback.Seconds()), strings.Join(backup, "\n"), strings.Join(restore, "\n"), rbReload,
+`, id, int(rollback.Seconds()), strings.Join(packages, " "), rbReload,
 		strings.Join(commit, "\n"), strings.Join(reload, "\n"), cleanupScript(id))
 	return batch, script, nil
 }
@@ -217,7 +254,7 @@ echo applied
 func (cl *Client) Confirm(id string) error {
 	// only the marker: the rollback timer, still sleeping, checks it and then
 	// cleans up after itself (deleting the marker here would roll back)
-	_, err := cl.Run(fmt.Sprintf("touch /tmp/unifi-ok-%s", id))
+	_, err := cl.Run(fmt.Sprintf("/usr/libexec/uow-rollback confirm %[1]s && touch /tmp/unifi-ok-%[1]s", id))
 	return err
 }
 
@@ -225,17 +262,20 @@ func (cl *Client) Confirm(id string) error {
 // most 3 backups per package (the AP's /etc is flash). Run only by the
 // rollback timer itself (after it decided) or after RollbackNow.
 func cleanupScript(id string) string {
-	return fmt.Sprintf(`rm -f /etc/config/*.pre-unifi-%[1]s /tmp/unifi-rollback-%[1]s.sh /tmp/unifi-ok-%[1]s
-for p in wireless system network; do ls -1 /etc/config/$p.pre-unifi-* 2>/dev/null | sort -r | tail -n +4 | xargs -r rm -f; done`, id)
+	return fmt.Sprintf(`rm -f /tmp/unifi-rollback-%[1]s.sh /tmp/unifi-ok-%[1]s`, id)
 }
 
-// RollbackNow restores the config saved by apply id right away.
+func rollbackNowScript(id string) string {
+	return fmt.Sprintf(`set -e
+pkgs=$(/usr/libexec/uow-rollback restore %[1]s)
+touch /tmp/unifi-ok-%[1]s
+case " $pkgs " in *' system '*) /etc/init.d/system reload; /etc/init.d/sysntpd restart;; esac
+case " $pkgs " in *' network '*) (trap "" HUP; set +e; sleep 1; /etc/init.d/network reload; sleep 3; wifi) </dev/null >/dev/null 2>&1 &;; *' wireless '*) wifi;; esac`, id)
+}
+
+// RollbackNow restores the configuration from the persistent journal.
 func (cl *Client) RollbackNow(id string) error {
-	_, err := cl.Run(fmt.Sprintf(`touch /tmp/unifi-ok-%[1]s
-for p in wireless system network; do [ -f /etc/config/$p.pre-unifi-%[1]s ] && cp -p /etc/config/$p.pre-unifi-%[1]s /etc/config/$p; done
-[ -f /etc/config/system.pre-unifi-%[1]s ] && { /etc/init.d/system reload; /etc/init.d/sysntpd restart; }
-[ -f /etc/config/network.pre-unifi-%[1]s ] && { (sleep 1; /etc/init.d/network reload) </dev/null >/dev/null 2>&1 & }
-wifi`, id))
+	_, err := cl.Run(rollbackNowScript(id))
 	return err
 }
 
@@ -507,7 +547,11 @@ func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) 
 // only compiled in with CONFIG_WNM_AP). bss_transition must be a whole
 // string: a wpad without WNM still holds "bss_transition_request" and
 // friends, and hostapd then rejects the bss_transition line.
-const featureScript = `b=$(readlink -f "$(command -v hostapd)"); [ -n "$b" ] || exit 0
+const featureScript = `if [ "$(uci -q get unifi-openwrt.main.mesh_downlink)" = 1 ] &&
+   [ "$(uci -q get unifi-openwrt.main.mesh_uplink)" != 1 ]; then
+	echo mesh-downlink
+fi
+b=$(readlink -f "$(command -v hostapd)"); [ -n "$b" ] || exit 0
 hostapd -v11r >/dev/null 2>&1 && echo 11r
 grep -q -a rrm_neighbor_report "$b" && echo 11k
 tr '\0' '\n' < "$b" | grep -qx bss_transition && echo 11v
@@ -515,14 +559,71 @@ true`
 
 // Features reports what the AP's hostapd supports, plus its radios.
 func (cl *Client) Features() translate.Features {
+	return cl.FeaturesForModel(0, "")
+}
+
+func (cl *Client) FeaturesForModel(rear int, uplink string) translate.Features {
 	out, _ := cl.Run(featureScript)
 	has := map[string]bool{}
 	for _, l := range strings.Fields(string(out)) {
 		has[l] = true
 	}
-	f := translate.Features{K: has["11k"], V: has["11v"], R: has["11r"]}
+	f := translate.Features{K: has["11k"], V: has["11v"], R: has["11r"], MeshDownlink: has["mesh-downlink"]}
 	if snap, err := cl.Collect(); err == nil {
 		f.Phys, f.Sections, f.TxPower = snap.RadioNames(), snap.RadioSections(), snap.RadioTxPower()
+		if p := snap.gatewayPort(); p != nil && p.Switch != "" && len(p.SwitchCPU) == 1 {
+			f.LegacyVLANPaths = map[string]string{}
+			f.LegacySwitch, f.LegacyCPU, f.LegacyUplink = p.Switch, p.SwitchCPUPort, p.SwitchPort
+			f.LegacyCPUDevice, f.LegacyNativeVLAN, f.LegacySlots = p.SwitchCPU[0], p.SwitchNativeVLAN, p.SwitchVLANSlots
+			f.LegacyPorts = p.SwitchVLANPorts
+			snap.UplinkName = uplink
+			if reported := snap.uplinkPort(); reported != nil && reported.Switch == p.Switch && reported.SwitchPort == p.SwitchPort {
+				f.LegacyDownlinks = map[int]int{}
+				for i, port := range snap.physPorts() {
+					if i > 0 && port.Switch == p.Switch && port.SwitchPort != p.SwitchCPUPort && port.SwitchPort != p.SwitchPort {
+						f.LegacyDownlinks[reportedPortIndex(i, rear, rear > 0)] = port.SwitchPort
+					}
+				}
+			}
+			if help, err := cl.Run("swconfig dev " + shQuote(p.Switch) + " help"); err == nil && strings.Contains(string(help), ": vid (") {
+				fields := strings.Fields(string(help))
+				for i, token := range fields {
+					if token == "vlans:" && i+1 < len(fields) {
+						f.LegacyCapacity, _ = strconv.Atoi(fields[i+1])
+						break
+					}
+				}
+			}
+			for _, vid := range p.SwitchTrunkVLANs {
+				id := strconv.Itoa(vid)
+				f.LegacyVLANPaths[id] = p.SwitchCPU[0] + "." + id
+			}
+		}
 	}
 	return f
+}
+
+// VerifySwitch independently reads the active PVID on each profiled jack.
+func (cl *Client) VerifySwitch(check translate.SwitchVerification, live translate.Features) error {
+	if check.Name == "" || live.LegacySwitch != check.Name {
+		return fmt.Errorf("legacy switch could not be verified after reload")
+	}
+	for slot, want := range check.Slots {
+		if !translate.SameSwitchPorts(live.LegacyPorts[slot], want) {
+			return fmt.Errorf("switch VLAN slot %d membership differs after reload", slot)
+		}
+	}
+	for port, want := range check.PVID {
+		out, err := cl.Run(fmt.Sprintf("swconfig dev %s port %d get pvid", shQuote(check.Name), port))
+		if err != nil || strings.TrimSpace(string(out)) != strconv.Itoa(want) {
+			return fmt.Errorf("switch port %d PVID differs after reload", port)
+		}
+	}
+	return nil
+}
+
+// RecoveryReady checks prerequisites before any management subsystem starts.
+func (cl *Client) RecoveryReady() error {
+	_, err := cl.Run("test -x /usr/libexec/uow-rollback && test -x /etc/rc.d/S17unifi-openwrt-recover && test ! -e /etc/unifi-openwrt/rollback/pending")
+	return err
 }
