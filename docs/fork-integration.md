@@ -64,3 +64,15 @@ LuCI APKs were built with apk-tools 3.0.12-r0 and passed `apk verify
 These tests do not establish new Askey hardware validation for mesh failover, Enterprise/RADIUS, VLAN provisioning, persistent recovery during a power failure, or AirPort operation. Such control features remain opt-in on develop. Existing hardware evidence from earlier builds is not relabeled as evidence for this integration.
 
 The current U7PRO compatibility identity and stock UniFi renderer still determine whether wired clients appear beneath additional AP ports and whether upstream edges animate. The imported features do not establish a new end-to-end topology result. AirView remains unavailable, and temperature support is local diagnostics rather than a new UniFi panel.
+
+Development validation also passed formatting, module verification, vet and the
+complete Linux Go test suite. The CLI/service matrix covered telemetry defaults,
+preview, provisioning, portal, mesh, FT, independent SNMP, conflicting options and
+missing recovery support. The installer fixture caught an SSH-script quoting
+error in the management capability check; after correction it verified that boot
+recovery is enabled for development builds and remains inactive for main builds.
+Final installer, mode and service checks passed. Development ARM64 core and LuCI
+APKs were built and verified; LuCI view/RPC regression tests passed on macOS.
+The optional AirPort bootstrap passed Linux shell syntax checks and now supplies
+the explicit telemetry opt-out required by the development CLI. It has not run
+on AirPort hardware here.

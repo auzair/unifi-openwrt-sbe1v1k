@@ -23,7 +23,7 @@ patch is part of this integration.
 
 # SBE1V1K telemetry
 
-The [service](../packaging/files/etc/init.d/unifi-openwrt) checks the OpenWrt board ID and starts `uow` with `-ap local`, `-telemetry-only`, `-profile-caps` and `-ft-relay=false`. The agent identifies the AP by its own `br-lan` MAC and stores adoption state in a private directory. The default `U7PRO` compatibility profile lets UniFi display an adopted AP while OpenWrt continues to manage it.
+The [development service](../packaging/files/etc/init.d/unifi-openwrt) checks the OpenWrt board ID and defaults to `-ap local`, `-telemetry-only=true` and `-profile-caps=true`, with all management actions off. Its explicit UCI opt-ins are documented in the [README](../README.md#development-management-mode). The agent identifies the AP by its own `br-lan` MAC and stores adoption state in a private directory. The default `U7PRO` compatibility profile lets UniFi display an adopted AP while OpenWrt continues to manage it.
 
 | Stage | Input | Output |
 | --- | --- | --- |
@@ -37,7 +37,7 @@ The model limits wired-client placement. A MAC learned on a LAN port can appear 
 
 ## Upstream technical reference
 
-The remaining notes describe the original project. Its configuration translation, management commands, portal, mesh and roaming relay are inactive in the SBE1V1K service. Use the [fork README](../README.md) for installation and supported behavior.
+The remaining notes describe the original project. Its configuration translation, management commands, portal, mesh and roaming relay are inactive in telemetry mode and require explicit development-mode opt-ins. Use the [fork README](../README.md) for installation and supported behavior.
 
 How unifi-openwrt works, for contributors. Everything here was worked out against
 UniFi Network 10.6 and UAP firmware 6.8.2; other versions may differ.

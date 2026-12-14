@@ -102,4 +102,4 @@ COPYFILE_DISABLE=1 tar cf - ./* | ssh "root@$host" '
 	next=""
 	"$init" restart
 '
-echo "Telemetry service installed on $host"
+echo "UniFi OpenWrt service installed on $host"

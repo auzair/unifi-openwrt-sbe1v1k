@@ -20,11 +20,16 @@ reject() {
 "$binary" -models -ap local -telemetry-only -ft-relay=false >/dev/null
 "$binary" -models -ap local -telemetry-only -wlan-ids 'Example=2,Example Guest=3' >/dev/null
 reject 'bad -wlan-ids mapping' -ap local -telemetry-only -wlan-ids 'Example=0'
-reject 'does not apply UniFi settings' -ap local -telemetry-only -apply
-reject 'requires -telemetry-only' -ap local
-reject 'cannot start a guest portal or mesh uplink' -ap local -telemetry-only -mesh-uplink
-reject 'cannot start a guest portal or mesh uplink' -ap local -telemetry-only -portal-listen :8882
-reject 'does not run the FT relay' -ap local -telemetry-only -ft-relay
-reject 'cannot start a guest portal or mesh uplink' -ap local -telemetry-only -apply-snmp
-reject 'cannot start a guest portal or mesh uplink' -ap local -telemetry-only -snmp-temperature
-echo 'Telemetry mode checks passed'
+accept() { "$binary" -models -ap local "$@" >/dev/null; }
+accept
+accept -telemetry-only=false
+accept -telemetry-only=false -apply
+accept -telemetry-only=false -apply -mesh-uplink -ft-relay -portal-listen :8882
+accept -telemetry-only=false -apply-snmp -snmp-temperature
+for option in -apply -mesh-uplink -ft-relay -portal-listen=:8882 -apply-snmp -snmp-temperature; do
+    reject 'telemetry-only conflicts' -ap local -telemetry-only "$option"
+done
+for option in -mesh-uplink -ft-relay -portal-listen=:8882; do
+    reject 'apply is required' -ap local -telemetry-only=false "$option"
+done
+echo 'Development mode checks passed'

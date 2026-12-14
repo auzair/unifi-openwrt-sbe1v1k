@@ -14,3 +14,13 @@ config unifi 'main'
 	option history_keep '3'
 	option inform_every '0'
 	option inform_trace '0'
+
+	# Optional management on develop only. All remain disabled here.
+	option portal_listen ''
+	option mesh_uplink '0'
+	option ft_relay '0'
+	option apply_snmp '0'
+	option snmp_temperature '0'
+	option mesh_downlink '0'
+	option legacy_port_profiles '0'
+	option legacy_auto_trunk '0'

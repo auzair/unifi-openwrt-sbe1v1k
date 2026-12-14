@@ -1,10 +1,10 @@
-# UniFi telemetry for the Askey SBE1V1K
+# UniFi integration for the Askey SBE1V1K — develop
 
 [![Linux tests and ARM64 build](https://github.com/auzair/unifi-openwrt-sbe1v1k/actions/workflows/check.yml/badge.svg)](https://github.com/auzair/unifi-openwrt-sbe1v1k/actions/workflows/check.yml)
 
 Run an Askey SBE1V1K on OpenWrt and see its radios, clients and Ethernet links in stock UniFi Network. The agent runs on the AP, reports through `/inform` and appears as a **U7 Pro** for compatibility. No browser extension, controller patch, database edit or UniFi API key is required.
 
-**OpenWrt stays in control.** This fork requires `-telemetry-only` on a real AP and refuses `-apply`, the guest portal, mesh uplink and FT relay. The agent saves adoption state and controller replies locally. It never applies controller settings to OpenWrt or installs UniFi firmware. Configure Wi-Fi, roaming, VLANs and management addresses in OpenWrt.
+**Telemetry remains the default.** This development branch also supports explicit opt-in for UniFi configuration, portal, mesh uplink and FT relay. Without that opt-in, OpenWrt retains control. The agent saves adoption state and controller replies locally. UniFi firmware installation remains refused. Use [`main`](https://github.com/auzair/unifi-openwrt-sbe1v1k/tree/main) when you want a build that cannot apply controller settings.
 
 ## What appears in UniFi
 
@@ -45,6 +45,25 @@ reports the installed Wi-Fi package, visible hostapd ubus objects and sockets,
 physical ports and whether a WAN LLDP neighbor advertises the default gateway.
 Temperature support here is local diagnostics; it does not create an AirView
 or temperature panel in UniFi.
+
+## Development management mode
+
+No new management feature in this integration has been tested on the live Askey APs. The controls below are available for future lab testing. A radio disabled in OpenWrt stays disabled and hidden; enabling management does not enable the 2.4 GHz radio.
+
+Start with a development binary and the development service script installed together. The package and SSH installer include the persistent recovery helper and enable its early boot service for this build. An existing SSH install with a different service script requires an explicit migration; `--binary-only` refuses that mismatch. Keep a wired management path when testing provisioning.
+
+| Mode | UCI settings in `unifi-openwrt.main` |
+| --- | --- |
+| Telemetry, the default | `telemetry_only=1`, `apply=0`, other control options off |
+| Preview proposed configuration | `telemetry_only=0`, `apply=0`, other control options off |
+| Apply supported controller settings | `telemetry_only=0`, `apply=1` |
+| Guest portal, Mesh Connect or FT relay | Apply mode plus `portal_listen=:8882`, `mesh_uplink=1` or `ft_relay=1`, respectively |
+| Mesh Parent | Apply mode plus `mesh_downlink=1`, `mesh_uplink=0`; compatible controller mesh settings are also required |
+| Independent SNMP management | `telemetry_only=0`, `apply_snmp=1`; optional `snmp_temperature=1` |
+
+Equivalent CLI provisioning uses `-telemetry-only=false -apply`; omit `-apply` to preview. Portal, mesh and FT also require their individual CLI flags. LuCI exposes these settings only when the binary reports management capability. Before applying, the daemon requires the persistent rollback helper, its boot hook and no pending recovery. Provisioning retains the Wi-Fi and controller-reachability checks. Applying can reload Wi-Fi or networking; controller side actions and LED changes also require apply mode.
+
+Enterprise WLAN support needs a compatible full `wpad` package and a reachable RADIUS server. Legacy switch trunk/profile controls remain separate opt-ins. These features use the same integration sources and test limitations recorded in [the integration notes](docs/fork-integration.md).
 
 ## Before installing
 

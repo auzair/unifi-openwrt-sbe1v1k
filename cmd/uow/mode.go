@@ -6,7 +6,7 @@ import "fmt"
 
 // Only the develop branch enables management. Its CLI and service still
 // default to telemetry, and applying settings requires explicit opt-in.
-const managementBuild = false
+const managementBuild = true
 
 type runMode struct {
 	real, telemetry, apply, ft, mesh, snmp, temperature bool
