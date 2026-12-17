@@ -270,3 +270,42 @@ radio1 phy1
 		t.Errorf("two wifi-devices on phy1: %d radios, want 3", len(s.Radios))
 	}
 }
+
+// An enabled 2.4 GHz device with no BSS must not shift the 5/6 GHz indexes
+// in preview. Provisioning needs the idle device, but never a disabled one.
+func TestAskeyIdleRadioIndexes(t *testing.T) {
+	const report = `=== board
+{}
+=== wstatus
+{"radio0":{"config":{"band":"2g"},"interfaces":[]},
+ "radio1":{"config":{"band":"5g"},"interfaces":[{"ifname":"wl0.1-ap0"}]},
+ "radio2":{"config":{"band":"6g"},"interfaces":[{"ifname":"wl0.0-ap0"}]}}
+=== iface wl0.1-ap0 wl0
+{"ssid":"Example","mode":"Master","channel":36,"frequency":5180}
+=== assoc wl0.1-ap0
+{"results":[]}
+=== iface wl0.0-ap0 wl0
+{"ssid":"Example","mode":"Master","channel":33,"frequency":6115}
+=== assoc wl0.0-ap0
+{"results":[]}
+`
+	for _, disabled := range []bool{false, true} {
+		raw := report
+		if disabled {
+			raw = strings.Replace(raw, `"radio0":{`, `"radio0":{"disabled":true,`, 1)
+		}
+		for _, includeIdle := range []bool{false, true} {
+			snap, err := parseSnapshot([]byte(raw), time.Time{}, includeIdle)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]string{"wifi0": "5g", "wifi1": "6g"}
+			if includeIdle && !disabled {
+				want = map[string]string{"wifi0": "2g", "wifi1": "5g", "wifi2": "6g"}
+			}
+			if got := snap.RadioNames(); !reflect.DeepEqual(got, want) {
+				t.Errorf("disabled=%t includeIdle=%t got %v, want %v", disabled, includeIdle, got, want)
+			}
+		}
+	}
+}

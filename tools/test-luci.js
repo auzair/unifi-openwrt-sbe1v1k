@@ -27,17 +27,23 @@ function make(name, response, fail=false) {
 	const settings = make('settings', {text:'U7IW  UniFi AP-AC-In Wall  Wi-Fi 5  ng+na\nUHDIW  UniFi HD In Wall  Wi-Fi 5 ng+na\nU6IW  UniFi U6 In Wall  Wi-Fi 6 ng+na'});
 	settings.render(await settings.load());
 	assert.equal(values.model.choices.length,3);
-    assert.equal(values.telemetry_only.readonly, true);
-    assert.equal(values.apply.readonly, true);
-    assert.equal(values.portal_listen.readonly, true);
-    assert.equal(values.ft_relay.default, '0');
-    const devSettings = make('settings', {management_build:true, text:'U7PRO U7 Pro'});
-    devSettings.render(await devSettings.load());
-    assert.equal(values.telemetry_only.default, '1');
-    assert.equal(values.telemetry_only.readonly, false);
-    assert.equal(values.apply.readonly, false);
-    assert.equal(values.portal_listen.readonly, false);
-    assert.deepEqual(values.mesh_downlink.dependencies, [{telemetry_only:'0', mesh_uplink:'0'}]);
+	assert.equal(values.apply.default, '0');
+	assert.equal(values.apply.readonly, true);
+	assert.equal(values.portal_listen.readonly, true);
+	assert.equal(values.ft_relay.default, '0');
+	for (const key of ['background_scan', 'scan_min_memory_mib', 'led_locate', 'led_blackout', 'led_mapping', 'plan_verbose']) {
+		assert.ok(!values[key].readonly);
+		assert.deepEqual(values[key].dependencies, []);
+	}
+	const devSettings = make('settings', {management_build:true, text:'U7PRO U7 Pro'});
+	devSettings.render(await devSettings.load());
+	assert.equal(values.apply.default, '0');
+	assert.equal(values.apply.readonly, false);
+	for (const key of ['portal_listen', 'ft_relay', 'mesh_uplink', 'apply_snmp', 'snmp_temperature']) {
+		assert.equal(values[key].readonly, false);
+		assert.deepEqual(values[key].dependencies, [{apply:'1'}]);
+	}
+	assert.deepEqual(values.mesh_downlink.dependencies, [{mesh_uplink:'0'}]);
 	assert.ok(values.ssh_port && values.led_locate && values.profile_caps && values.ft_verbose);
 	assert.equal(values.wlan_vlan_map.rows, 7);
 	const status = make('status', {status:JSON.stringify({running:true,adopted:true,provisioning:'preview',updated:new Date().toISOString(),system_uptime_seconds:47898})});
@@ -45,6 +51,7 @@ function make(name, response, fail=false) {
 	assert.match(rendered,/Running/);
 	assert.match(rendered,/13 h 18 min 18 s/);
 	assert.match(rendered,/Preview only/);
+	assert.match(rendered,/Runtime commands and configuration preview/);
 	assert.match(rendered,/https:\/\/192\.0\.2\.1:8080\/inform/);
 	assert.doesNotMatch(rendered,/secret|hidden|Proposed operations/);
 	assert.doesNotMatch(rendered,/View uow logs|unifi-openwrt\/logs/);

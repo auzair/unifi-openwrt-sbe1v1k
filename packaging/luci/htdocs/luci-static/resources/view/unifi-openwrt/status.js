@@ -57,7 +57,7 @@ function renderStatus(s) {
 		[_('Daemon'), badge],
 		[_('Adopted'), s.adopted ? _('Yes') : _('No')],
 		[_('Configured inform URL'), endpoint(uci.get('unifi-openwrt', 'main', 'inform_url'))],
-		[_('Configuration mode'), s.apply ? _('Apply UniFi configuration') : _('Monitoring and preview')],
+		[_('Configuration mode'), s.apply ? _('Apply UniFi configuration') : _('Runtime commands and configuration preview')],
 		[_('Controller settings'), configurationStatus(s.provisioning)],
 		[_('Last successful inform'), Number.isFinite(inform) && inform > 0 ? new Date(inform).toLocaleString() : _('None yet')],
 		[_('Consecutive inform errors'), String(s.consecutive_inform_errors || 0)],

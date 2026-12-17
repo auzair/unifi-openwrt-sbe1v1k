@@ -1,16 +1,18 @@
-# UniFi telemetry for the Askey SBE1V1K
+# UniFi integration for the Askey SBE1V1K
 
 [![Linux tests and ARM64 build](https://github.com/auzair/unifi-openwrt-sbe1v1k/actions/workflows/check.yml/badge.svg)](https://github.com/auzair/unifi-openwrt-sbe1v1k/actions/workflows/check.yml)
 
 Run an Askey SBE1V1K on OpenWrt and see its radios, clients and Ethernet links in stock UniFi Network. The agent runs on the AP, reports through `/inform` and appears as a **U7 Pro** for compatibility. No browser extension, controller patch, database edit or UniFi API key is required.
 
-**OpenWrt stays in control.** This fork requires `-telemetry-only` on a real AP and refuses `-apply`, the guest portal, mesh uplink and FT relay. The agent saves adoption state and controller replies locally. It never applies controller settings to OpenWrt or installs UniFi firmware. Configure Wi-Fi, roaming, VLANs and management addresses in OpenWrt.
+**With `apply '0'`, UniFi can still reboot the AP, disconnect or block clients, run RF scans and control LEDs.** The agent also maintains neighbor reports and forwards encrypted syslog when requested. It previews proposed OpenWrt changes and saves adoption state and controller replies locally. Both branches refuse UniFi firmware images.
+
+On `main`, configure Wi-Fi, roaming, VLANs and management addresses in OpenWrt. The daemon and service reject `apply '1'`. Only [develop](https://github.com/auzair/unifi-openwrt-sbe1v1k/tree/develop#development-management-mode) can provision OpenWrt settings.
 
 ## What appears in UniFi
 
 | View | What this fork reports |
 | --- | --- |
-| Radios | Active 5 and 6 GHz radios, Wi-Fi 7 capability, measured stream count, channel, width and transmit power. A disabled radio or a radio without an enabled wireless interface is omitted. |
+| Radios | Active 5 and 6 GHz radios, Wi-Fi 7 capability, measured stream count, channel, width and transmit power. Disabled radios are omitted. Preview also omits radios with no enabled interface. |
 | Clients | Associated stations under their AP, including channel, signal, negotiated rates, retries and traffic counters when the driver provides them. |
 | Ethernet | `wan` as the uplink on Port 1. `lan1`, `lan2` and `lan3` are Ports 2–4. The agent distinguishes port capability from negotiated speed. |
 | Topology | LLDP neighbors on physical ports. When multiple chassis appear on `wan`, only neighbors advertising the default gateway's management IP are retained there. |
@@ -36,21 +38,19 @@ Mesh Parent and ordinary wired operation are independent of this check.
 | IPv6 controller addresses | Supported | Supported |
 | LAN discovery for adoption | Off by default | Off by default |
 | Stable port numbering and per-port Ethernet telemetry | Available | Available |
-| UniFi configuration, port VLANs, RADIUS, guest portal, mesh, FT relay and LED/SNMP control | Rejected | Explicit opt-in |
+| Runtime commands and provisioning preview | Enabled | Enabled |
+| OpenWrt provisioning, port VLANs, RADIUS, guest portal, mesh, FT relay and SNMP configuration | Rejected | Explicit opt-in |
 | Persistent provisioning rollback and boot recovery | Inactive | Required for OpenWrt apply |
 
-Both branches preserve telemetry service defaults. The `develop` CLI also
-starts with telemetry mode enabled. On develop, provisioning requires
-`telemetry_only=0` and `apply=1`. Independent SNMP control requires
-`telemetry_only=0` and `apply_snmp=1`. Portal,
-mesh and FT remain separate opt-in settings. Use `main` on the existing APs.
+Both the CLI and the service default to `apply=0`. Background scans skip busy radios and respect the memory guard. Set `background_scan=0` to disable periodic scanning. Controller-requested scans remain available.
+
+**Upgrading from a telemetry-only build** requires replacing the daemon and init script together. Remove `-telemetry-only` from custom launchers and `telemetry_only` from manual configurations. An old UCI entry cannot suppress runtime commands. Review saved client blocks, LED settings and encrypted log forwarding before restarting an adopted AP.
 
 The optional LuCI package exposes status, cached diagnostics and bounded logs.
-Its management controls are unavailable with a main-branch binary. The doctor
+Its provisioning controls are unavailable with a main-branch binary. The doctor
 reports the installed Wi-Fi package, visible hostapd ubus objects and sockets,
 physical ports and whether a WAN LLDP neighbor advertises the default gateway.
-Temperature support here is local diagnostics; it does not create an AirView
-or temperature panel in UniFi.
+Local temperature diagnostics do not create an AirView or temperature panel in UniFi.
 
 ## Before installing
 
@@ -88,6 +88,7 @@ Edit `ap.local.config` before installing. Use your own controller address, AP na
 ```uci
 config unifi 'main'
     option enabled '1'
+    option apply '0'
     option model 'U7PRO'
     option hostname 'Askey AP'
     option inform_url 'http://192.0.2.1:8080/inform'
@@ -104,7 +105,7 @@ Replace `192.0.2.6` with the AP address and run this command from the checkout.
 sh deploy/install.sh 192.0.2.6 ap.local.config
 ```
 
-The installer checks the board, hashes and telemetry flags, installs `/usr/bin/uow`, `/etc/init.d/unifi-openwrt` and `/etc/config/unifi-openwrt`, then starts the service. Adopt the pending AP in UniFi Network. Give each AP its own configuration and state. Never copy the adoption directory between APs or publish it.
+The installer checks the board, hashes and requested provisioning mode, installs `/usr/bin/uow`, `/etc/init.d/unifi-openwrt` and `/etc/config/unifi-openwrt`, then starts the service. Adopt the pending AP in UniFi Network. Give each AP its own configuration and state. Never copy the adoption directory between APs or publish it.
 
 For an OpenWrt package build, see [Packaging](docs/packaging.md). Choose one installation method per AP.
 
@@ -124,7 +125,7 @@ logread -e unifi-openwrt
 
 Confirm the AP is online and its channels match `iw dev`. Check a connected wireless client under the expected AP. If clients are absent, compare the active `hostapd` objects, SSIDs and WLAN IDs. If 6 GHz power reports `255` through `iwinfo`, the agent uses the current frequency's `iw phy` maximum when available. A reported minimum of `0` means the lower bound is unknown in this case.
 
-For an existing **SSH installation of this fork**, rebuild and replace only the agent. The installer requires the installed init script to match this checkout.
+For an existing **SSH installation of this fork**, use `--binary-only` only when the installed init script matches this checkout. If it differs, back up the adoption state and use the [manual migration guide](docs/legacy-migration.md) to update both files.
 
 ```sh
 git pull --ff-only

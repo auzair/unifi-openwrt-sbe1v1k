@@ -1,4 +1,4 @@
-# Packaging the SBE1V1K telemetry service
+# Packaging the SBE1V1K UniFi service
 
 The [SSH installer](../README.md#build-and-install-one-ap) is the simplest path. The package option below is for users who build their own OpenWrt packages. It uses the same [disabled configuration](../packaging/files/etc/config/unifi-openwrt) and [procd service](../packaging/files/etc/init.d/unifi-openwrt). The package conflicts with upstream `unifi-openwrt` because both own the same paths. Do not install it over a manual installation.
 
@@ -20,7 +20,7 @@ The shipped service starts disabled. Set `inform_url`, `hostname`, `wlan_ids` if
 /etc/init.d/unifi-openwrt start
 ```
 
-The package marks the service configuration for preservation and includes `/etc/unifi-openwrt/` in the upgrade keep list. Treat backups of this directory as sensitive. Upgrading a running installation can restart the telemetry daemon.
+The package marks the service configuration for preservation and includes `/etc/unifi-openwrt/` in the upgrade keep list. Treat backups of this directory as sensitive. Upgrades reset `apply` to `0`, remove the legacy mode option and restart an enabled daemon. Review saved controller settings before upgrading. Runtime commands, including reboots and client blocks, are active in preview.
 
 ## Build with an OpenWrt SDK
 

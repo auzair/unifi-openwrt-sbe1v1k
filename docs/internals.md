@@ -1,7 +1,7 @@
 ## SBE1V1K integration behavior
 
-The current fork preserves its measured Askey reports and telemetry-only policy
-on main. Develop enables optional management while retaining telemetry defaults.
+Both branches report measured Askey statistics and preview controller settings
+with `apply=0`. Only `develop` permits provisioning with `apply=1`.
 See [the integration record](fork-integration.md) for source attribution and the
 feature matrix. Controller configuration is written atomically before its version
 is acknowledged, unchanged replies avoid writes, and history is count-limited
@@ -13,12 +13,16 @@ service anchors port 1 to `wan`. An in-wall profile without a fixed WAN jack
 or explicit uplink assigns its rear port number to the active uplink.
 The VLAN planner works with Linux network devices and blocks provisioning
 on unsupported hardware switch configurations.
-The optional management collector retains idle enabled radios; telemetry hides
-empty radios and both modes omit radios explicitly disabled in OpenWrt.
+Preview omits devices with an empty interface list so an idle 2.4 GHz radio
+does not shift the 5 and 6 GHz indexes. Provisioning also reports idle enabled
+radios. Both modes omit radios explicitly disabled in OpenWrt.
 
-Portal requests are serialized through the inform loop. Provisioning, scans,
-LEDs, roaming actions and mesh recovery require apply mode. Standalone SNMP
-configuration additionally requires its explicit flag and is unavailable on main.
+Controller commands can reboot the AP, disconnect or block clients, request
+RF scans and change LED or Locate state. Background scans and 802.11k
+neighbor updates run subject to the existing scan controls. A local agent
+can forward encrypted syslog. Plain syslog configuration through OpenWrt
+logd, SNMP, the guest portal, mesh uplink and FT relay require provisioning.
+Portal requests are serialized through the inform loop.
 UniFi firmware images remain refused in every mode. No controller or browser
 patch is part of this integration.
 
@@ -28,7 +32,7 @@ check. The packaged service runs locally on the SBE1V1K.
 
 # SBE1V1K telemetry
 
-The [service](../packaging/files/etc/init.d/unifi-openwrt) checks the OpenWrt board ID and starts `uow` with `-ap local`, `-telemetry-only`, `-profile-caps` and `-ft-relay=false`. The agent identifies the AP by its own `br-lan` MAC and stores adoption state in a private directory. The default `U7PRO` compatibility profile lets UniFi display an adopted AP while OpenWrt continues to manage it.
+The [service](../packaging/files/etc/init.d/unifi-openwrt) checks the OpenWrt board ID and defaults to `-ap local`, `-profile-caps=true` and `-apply=false`. The agent identifies the AP by its own `br-lan` MAC and stores adoption state in a private directory. The default `U7PRO` compatibility profile lets UniFi display an adopted AP while OpenWrt continues to manage it.
 
 | Stage | Input | Output |
 | --- | --- | --- |
@@ -42,7 +46,7 @@ The model limits wired-client placement. A MAC learned on a LAN port can appear 
 
 ## Upstream technical reference
 
-The remaining notes describe the original project. Its configuration translation, management commands, portal, mesh and roaming relay are inactive in the SBE1V1K service. Use the [fork README](../README.md) for installation and supported behavior.
+The remaining notes describe the original project. In this fork, configuration translation also runs in preview. See the [fork README](../README.md) for branch limits and installation.
 
 How unifi-openwrt works, for contributors. Everything here was worked out against
 UniFi Network 10.6 and UAP firmware 6.8.2; other versions may differ.
@@ -261,7 +265,7 @@ are not UCI (nftables, tc, usteer, snmpd, hostapd runtime lists).
    list of UCI operations plus notes (clamps, skipped sections). Secrets
    (passphrases, password hashes) are compared by hash and never printed.
 2. **Log-only by default.** Without `-apply` (UCI `option apply '0'`) the
-   daemon only logs the plan.
+   daemon logs the plan and still handles runtime commands.
 3. **Apply with rollback.** Operations go to `uci batch` on stdin (never in
    a command line), then `uci commit` and a reload of the touched service
    (`wifi reload`, network reload detached — followed by `wifi reload` once
@@ -355,7 +359,7 @@ A requested feature the AP lacks is left off and noted ("clamped").
 | `netconf`, `dhcpc`, `route`, `resolv` (management IP) | `network.lan` `proto dhcp` or `static` (`ipaddr`, `netmask`, `gateway`, `dns`). A static address other than the one the daemon reaches the AP on is refused |
 | `users.N` (site Device SSH Authentication, sha512-crypt) | extra uid-0 logins in `/etc/passwd` / `/etc/shadow`; only accounts listed in `/etc/unifi-openwrt/users` are touched, never root or system accounts |
 | `syslog.remote.*` | Plain: `logd` with `log_ip` / `log_port` / `log_proto`; encrypted: The daemon forwards itself ([Encrypted remote syslog](#encrypted-remote-syslog)) |
-| `snmp.*` (`version`, `community`, `user.N`) | `/etc/unifi-openwrt/snmpd.conf` (mode 600) and an snmpd procd instance while it exists. The default `snmpd-nossl` lacks SSL; feeds offering `snmpd-ssl` may support SNMPv3 auth/priv (requires live verification). `apply_snmp=1` opts into SNMP provisioning in log-only mode, binding the agent to the management IPv4 address and requiring an explicit community for v1/v2c. An explicitly configured public community is accepted but should be restricted to a trusted monitoring network. |
+| `snmp.*` (`version`, `community`, `user.N`) | `/etc/unifi-openwrt/snmpd.conf` (mode 600) and an snmpd procd instance while it exists. The default `snmpd-nossl` lacks SSL; feeds offering `snmpd-ssl` may support SNMPv3 auth/priv (requires live verification). SNMP requires `apply=1` on `develop`. With `apply_snmp=1`, SNMP can still be configured when the WLAN plan is blocked. The listener binds to the management IPv4 address and requires an explicit community for v1/v2c. An explicitly configured public community is accepted but should be restricted to a trusted monitoring network. |
 | `ledbar.*` | LED colour and brightness ([Status LED](#status-led)) |
 
 Radios the controller remembers but the AP does not report are ignored (the
@@ -724,7 +728,7 @@ Whether a given model is accepted depends on the controller version: Network
 10.4 no longer lists the first-generation UAP-AC (`U7E`) and AC Outdoor
 (`U7O`), for example. Only `U7PG2` on Network 10.6 has been tested.
 
-With `snmp_temperature=1`, a local SNMP agent also exposes the read-only
+On `develop` with `apply=1` and `snmp_temperature=1`, a local SNMP agent exposes the read-only
 `uowTemperature` extension (JSON from `uow -temperature`) via
 NET-SNMP-EXTEND-MIB. This requires Net-SNMP's extend module.
 

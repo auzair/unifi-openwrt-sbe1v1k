@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Exercise the OpenWrt service using local fixtures, without a controller.
+# Exercise the Askey service with local fixtures, without a controller.
 set -eu
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
@@ -9,6 +9,14 @@ sed -e 's|/sys/class/net/br-lan/address|./mac|g' \
 	-e 's|/tmp/sysinfo/board_name|./board|g' \
 	-e 's|/usr/bin/uow|./agent|g' \
 	-e 's|/etc/unifi-openwrt/state|./state|g' \
+	-e 's|/usr/libexec/uow-rollback|./rollback|g' \
+	-e 's|/etc/rc.d/S17unifi-openwrt-recover|./recover|g' \
+	-e 's|/etc/unifi-openwrt/rollback/pending|./pending|g' \
+	-e 's|/etc/unifi-openwrt/mesh-link.sh|./mesh|g' \
+	-e 's|/etc/unifi-openwrt/snmpd.conf|./snmpd.conf|g' \
+	-e 's|/etc/init.d/snmpd|./stock-snmpd|g' \
+	-e 's|/usr/sbin/snmpd|./snmpd|g' \
+	-e 's|/var/lib/snmp|./snmp-data|g' \
 	packaging/files/etc/init.d/unifi-openwrt > "$tmp/service"
 cd "$tmp"
 echo 02:00:00:00:00:01 > mac
@@ -16,73 +24,98 @@ touch agent
 chmod +x agent
 # shellcheck disable=SC1091
 . ./service
-
 config_load() { :; }
 config_get_bool() { export "$1=$test_enabled"; }
 config_get() {
-	case "$3" in
-		inform_url) value=http://192.0.2.1:8080/inform ;;
-		discovery) value=${test_discovery-$4} ;;
-		discovery_from) value=${test_from-$4} ;;
-		uplink_port) value=${test_port-$4} ;;
-        profile_caps) value=${test_profile-$4} ;;
-        ssh_port) value=${test_ssh-$4} ;;
-        console) value=${test_console-$4} ;;
-        hw_caps) value=${test_hw-$4} ;;
-        telemetry_only) value=${test_telemetry-$4} ;;
-        apply) value=${test_apply-$4} ;;
-        snmp_temperature) value=${test_temperature-$4} ;;
-		wlan_ids) value='Example Guest=3' ;;
-		*) value=$4 ;;
-	esac
-	export "$1=$value"
+	setting=$(awk -v k="$3=" 'index($0,k)==1 {print substr($0,length(k)+1); exit}' options)
+	if [ -z "$setting" ]; then
+		case "$3" in
+			inform_url) setting=http://192.0.2.1:8080/inform ;;
+			wlan_ids) setting='Example Guest=3' ;;
+			*) setting=$4 ;;
+		esac
+	fi
+	export "$1=$setting"
 }
-procd_open_instance() { :; }
+procd_open_instance() { instance=${1-main}; echo "$instance" >> instances; }
 procd_close_instance() { :; }
 procd_set_param() {
-	if [ "$1" = command ]; then
-		shift
-		printf '%s\n' "$@" > args
-	fi
+	if [ "$1" = command ]; then shift; printf '%s\n' "$@" > "args.$instance"; fi
 }
 procd_append_param() {
-    if [ "$1" = command ]; then shift; printf '%s\n' "$@" >> args; fi
+	if [ "$1" = command ]; then shift; printf '%s\n' "$@" >> "args.$instance"; fi
 }
+reset() { : > options; : > instances; rm -f args.*; }
+reject() {
+	if start_service > error 2>&1; then echo "Unexpected service start: $*" >&2; exit 1; fi
+	grep -Fq "$1" error || { cat error >&2; exit 1; }
+	test ! -s instances
+}
+has() { grep -Fxq -e "$1" args.main; }
+reset
 test_enabled=0
 start_service
-test ! -e args
+test ! -s instances
 test_enabled=1
 echo other > board
-if start_service 2>/dev/null; then echo 'Accepted wrong board' >&2; exit 1; fi
+reject 'requires an Askey'
 echo askey,sbe1v1k > board
-test_port=lan1
-if start_service 2>/dev/null; then echo 'Accepted wrong uplink' >&2; exit 1; fi
-test ! -e args
-unset test_port
+echo uplink_port=lan1 > options
+reject 'Expected uplink_port=wan'
+reset
 start_service
-for arg in ./agent -telemetry-only -ft-relay=false U7PRO wan 'Example Guest=3'; do
-	grep -Fxq -e "$arg" args
-done
-if grep -Eq '^-((apply|mesh-uplink|portal-listen)(=|$)|ft-relay(=true)?$)' args; then
-	echo 'Unexpected management flag' >&2
-	exit 1
+for arg in ./agent -background-scan=true U7PRO wan 'Example Guest=3' -profile-caps=true :2222; do has "$arg"; done
+if grep -Eq '^-(apply|mesh-uplink|portal-listen|ft-relay|apply-snmp|snmp-temperature)(=true|$)' args.main; then
+	echo 'Management enabled by default' >&2; exit 1
 fi
-if grep -q '^-discovery' args; then echo 'Discovery enabled by default' >&2; exit 1; fi
-test_discovery=1 test_from=192.0.2.10
+if has -discovery; then echo 'Discovery enabled by default' >&2; exit 1; fi
+reset
+echo discovery=invalid > options
+reject 'Invalid discovery'
+reset
+printf '%s\n' discovery=1 discovery_from=192.0.2.10 > options
 start_service
-for arg in -discovery -discovery-from 192.0.2.10; do grep -Fxq -e "$arg" args; done
-test_discovery=invalid
-if start_service 2>/dev/null; then echo 'Accepted invalid discovery' >&2; exit 1; fi
-unset test_discovery test_from
-test_profile=0 test_ssh=2223 test_console=192.0.2.2 test_hw=16384
+for arg in -discovery -discovery-from 192.0.2.10; do has "$arg"; done
+for setting_pair in apply=1 mesh_uplink=1 ft_relay=1 portal_listen=:8882 apply_snmp=1 snmp_temperature=1; do
+	reset
+	echo "$setting_pair" > options
+	reject 'only available on develop'
+done
+reset
+echo apply=invalid > options
+reject 'only available on develop'
+reset
+cat > options <<'EOF'
+apply=0
+led_mapping=status:green
+plan_verbose=1
+profile_caps=0
+background_scan=0
+ssh_port=2223
+console=192.0.2.2
+hw_caps=16384
+history_keep=2
+inform_every=5
+inform_trace=1
+EOF
 start_service
-for arg in -profile-caps=false :2223 -console 192.0.2.2 -hw-caps 16384; do grep -Fxq -e "$arg" args; done
-test_apply=1
-if start_service 2>/dev/null; then echo 'Accepted apply on main' >&2; exit 1; fi
-unset test_apply
-test_telemetry=0
-if start_service 2>/dev/null; then echo 'Accepted telemetry opt-out on main' >&2; exit 1; fi
-unset test_telemetry
-test_temperature=1
-if start_service 2>/dev/null; then echo 'Accepted SNMP extension on main' >&2; exit 1; fi
-echo 'SBE1V1K service checks passed'
+for arg in -led-mapping status:green -plan-verbose=true -profile-caps=false -background-scan=false :2223 192.0.2.2 16384 5s -inform-trace=true; do has "$arg"; done
+if has -apply; then echo "Unexpected provisioning" >&2; exit 1; fi
+reset
+# A leftover config must never start SNMP or touch the stock service
+# with apply=0.
+logger() { :; }
+echo fixture > snmpd.conf
+touch snmpd
+printf '%s\n' '#!/bin/sh' 'echo "$1" >> stock-calls' > stock-snmpd
+chmod +x snmpd stock-snmpd
+start_service
+test ! -e args.snmp && test ! -e stock-calls || exit 1
+reset
+echo profile_caps=invalid > options
+reject 'Invalid boolean'
+reset
+echo ssh_port=65536 > options
+if start_service >/dev/null 2>&1; then echo 'Invalid adoption port accepted' >&2; exit 1; fi
+test ! -s instances
+echo 'SBE1V1K main service checks passed'

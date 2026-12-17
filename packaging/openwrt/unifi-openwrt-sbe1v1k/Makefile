@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# OpenWrt SDK recipe for the Askey SBE1V1K telemetry service.
+# OpenWrt SDK recipe for the Askey SBE1V1K UniFi service.
 # Use UOW_SRC_DIR to point at the checkout when building from a feed.
 
 include $(TOPDIR)/rules.mk
@@ -29,7 +29,7 @@ define Package/unifi-openwrt-sbe1v1k
   SECTION:=net
   CATEGORY:=Network
   SUBMENU:=Wireless
-  TITLE:=UniFi telemetry for the Askey SBE1V1K
+  TITLE:=UniFi integration for the Askey SBE1V1K
   URL:=https://github.com/auzair/unifi-openwrt-sbe1v1k
   CONFLICTS:=unifi-openwrt
   DEPENDS:=$(GO_ARCH_DEPENDS) @TARGET_qualcommbe_ipq95xx +lldpd +ethtool +rpcd-mod-iwinfo +jsonfilter
@@ -37,7 +37,7 @@ endef
 
 define Package/unifi-openwrt-sbe1v1k/description
   Report Askey SBE1V1K radios, stations and Ethernet ports to UniFi Network.
-  Disabled by default. OpenWrt retains configuration control.
+  Disabled by default. Once enabled, runtime commands are active even in preview.
 endef
 
 define Package/unifi-openwrt-sbe1v1k/conffiles
@@ -76,8 +76,8 @@ for f in /tmp/unifi-rollback-*.sh; do
 	[ -f "/tmp/unifi-ok-$$id" ] || { echo 'unifi-openwrt: provisioning rollback pending; retry after it finishes' >&2; exit 1; }
 done
 uci set unifi-openwrt.main.apply=0 || exit 1
-uci set unifi-openwrt.main.telemetry_only=1 || exit 1
-for key in mesh_uplink ft_relay apply_snmp snmp_temperature; do uci set "unifi-openwrt.main.$$key=0" || exit 1; done
+uci -q delete unifi-openwrt.main.telemetry_only || true
+for key in mesh_uplink mesh_downlink ft_relay apply_snmp snmp_temperature; do uci set "unifi-openwrt.main.$$key=0" || exit 1; done
 uci -q delete unifi-openwrt.main.portal_listen || true
 uci commit unifi-openwrt || exit 1
 if [ -x /etc/init.d/unifi-openwrt ] && pidof uow >/dev/null 2>&1; then

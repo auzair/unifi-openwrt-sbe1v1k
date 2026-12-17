@@ -16,7 +16,9 @@ UniFi OpenWrt**. Status refreshes every ten seconds while the page is open
 and shows the local Inform URL from Settings, with credentials and query
 parameters omitted. The controller can override the runtime destination.
 Settings controls local UCI values and obtains the model catalogue directly
-from the installed core. Diagnostics runs the existing read-only doctor and
+from the installed core. Both builds expose scanning, LED and preview settings.
+UniFi runtime commands remain active when Apply is off. Only a `develop` core
+enables Apply and its provisioning options. Diagnostics runs the existing read-only doctor and
 preflight and shows installed wireless packages (including wpad). Logs reads
 at most 100 matching lines or 16 KiB from OpenWrt's existing log buffer and
 offers text filtering and optional automatic refresh. Never enable Apply until the CLI preflight

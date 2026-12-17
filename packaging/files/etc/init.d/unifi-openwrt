@@ -1,6 +1,6 @@
 #!/bin/sh /etc/rc.common
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Telemetry-only UniFi inform service. Controller settings never reach UCI.
+# Runtime commands are enabled. This build only previews provisioning.
 
 START=99
 STOP=10
@@ -28,8 +28,7 @@ start_service() {
 	[ -n "$inform_url" ] || { echo 'unifi-openwrt: inform_url is required' >&2; return 1; }
 	[ -x /usr/bin/uow ] || { echo 'unifi-openwrt: binary is missing' >&2; return 1; }
 	[ "$uplink_port" = wan ] || { echo 'Expected uplink_port=wan' >&2; return 1; }
-	local telemetry_only apply portal_listen mesh_uplink apply_snmp ft_relay
-    config_get telemetry_only main telemetry_only 1
+	local apply portal_listen mesh_uplink apply_snmp ft_relay
     config_get apply main apply 0
     config_get portal_listen main portal_listen ''
     config_get mesh_uplink main mesh_uplink 0
@@ -37,8 +36,8 @@ start_service() {
     config_get ft_relay main ft_relay 0
     local snmp_temperature
     config_get snmp_temperature main snmp_temperature 0
-    if [ "$telemetry_only:$apply:$mesh_uplink:$apply_snmp:$ft_relay:$snmp_temperature" != '1:0:0:0:0:0' ] || [ -n "$portal_listen" ]; then
-        echo 'This main-branch service supports telemetry only' >&2
+    if [ "$apply:$mesh_uplink:$apply_snmp:$ft_relay:$snmp_temperature" != '0:0:0:0:0' ] || [ -n "$portal_listen" ]; then
+        echo 'Provisioning is only available on develop' >&2
         return 1
     fi
     local history_keep inform_every inform_trace
@@ -46,14 +45,22 @@ start_service() {
     config_get inform_every main inform_every 0
     config_get inform_trace main inform_trace 0
     case "$history_keep:$inform_every:$inform_trace" in *[!0-9:]*) echo 'Invalid telemetry option' >&2; return 1;; esac
-    local profile_caps ssh_port console hw_caps
-    config_get profile_caps main profile_caps 1
+    local ssh_port console hw_caps
     config_get ssh_port main ssh_port 2222
     config_get console main console ''
     config_get hw_caps main hw_caps 0
-    case "$profile_caps" in 0|1) ;; *) echo 'Invalid profile capabilities setting' >&2; return 1;; esac
     case "$ssh_port:$hw_caps" in *[!0-9:]*) echo 'Invalid adoption port or hardware capabilities' >&2; return 1;; esac
     [ -n "$ssh_port" ] && [ "$ssh_port" -ge 1 ] && [ "$ssh_port" -le 65535 ] && [ -n "$hw_caps" ] || return 1
+    local option value flag booleans
+    booleans='profile_caps background_scan plan_verbose'
+    for option in $booleans; do
+        case "$option" in profile_caps|background_scan) value=1;; *) value=0;; esac
+        config_get value main "$option" "$value"
+        case "$value" in 0|1) ;; *) echo "Invalid boolean $option" >&2; return 1;; esac
+    done
+    local scan_min_memory_mib
+    config_get scan_min_memory_mib main scan_min_memory_mib 16
+    case "$scan_min_memory_mib" in ''|*[!0-9]*) echo 'Invalid scan memory setting' >&2; return 1;; esac
     local mac
 	mac="$(cat /sys/class/net/br-lan/address)" || return 1
 	mkdir -p "$state_dir" || return 1
@@ -63,11 +70,23 @@ start_service() {
 	procd_set_param command /usr/bin/uow \
 		-ap local -mac "$mac" -model "$model" -hostname "$hostname" \
 		-url "$inform_url" -state "$state_dir" -uplink-port "$uplink_port" \
-		-wlan-ids "$wlan_ids" -profile-caps=$([ "$profile_caps" = 1 ] && echo true || echo false) -telemetry-only \
-		-health-every 0 -ft-relay=false -ssh-listen ":$ssh_port" -hw-caps "$hw_caps" \
+		-wlan-ids "$wlan_ids" \
+		-health-every 0 -ssh-listen ":$ssh_port" -hw-caps "$hw_caps" \
 		-history-keep "$history_keep" -inform-every "${inform_every}s" \
 		-inform-trace=$([ "$inform_trace" = 1 ] && echo true || echo false)
-	[ -z "$console" ] || procd_append_param command -console "$console"
+    [ -z "$console" ] || procd_append_param command -console "$console"
+    for option in $booleans; do
+        case "$option" in profile_caps|background_scan) value=1;; *) value=0;; esac
+        config_get value main "$option" "$value"
+        flag=$(echo "$option" | tr _ -)
+        procd_append_param command "-$flag=$([ "$value" = 1 ] && echo true || echo false)"
+    done
+    for option in led_mapping led_blackout led_locate; do
+        config_get value main "$option" ''
+        flag=$(echo "$option" | tr _ -)
+        [ -z "$value" ] || procd_append_param command "-$flag" "$value"
+    done
+    procd_append_param command -scan-min-memory-mib "$scan_min_memory_mib"
 	if [ "$discovery" = 1 ]; then
 		procd_append_param command -discovery
 		[ -z "$discovery_from" ] || procd_append_param command -discovery-from "$discovery_from"

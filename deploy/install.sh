@@ -83,6 +83,12 @@ COPYFILE_DISABLE=1 tar cf - ./* | ssh "root@$host" '
 	chmod 755 "$next"
 	test "$(sha256sum < agent)" = "$(sha256sum < "$next")"
 	sh check-mode.sh "$next"
+	# Check the requested mode before replacing any service files.
+	case "$(get_option apply || true)" in
+		""|0) ;;
+		1) "$next" -models -apply >/dev/null ;;
+		*) echo "Expected apply=0 or apply=1" >&2; exit 1 ;;
+	esac
 	if [ -e "$target" ]; then
 		backup=$(mktemp -d /tmp/unifi-wrt-prev.XXXXXX)
 		cp -p "$target" "$backup/agent"
@@ -106,4 +112,4 @@ COPYFILE_DISABLE=1 tar cf - ./* | ssh "root@$host" '
 	next=""
 	"$init" restart
 '
-echo "Telemetry service installed on $host"
+echo "UniFi OpenWrt service installed on $host"
