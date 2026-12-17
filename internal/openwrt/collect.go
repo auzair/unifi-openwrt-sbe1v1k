@@ -12,7 +12,6 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math/bits"
 	"net"
@@ -35,12 +34,24 @@ type Target struct {
 	User       string
 	KeyFile    string // private key (the daemon's own)
 	KnownHosts string // known_hosts file with the AP's host key
-	// Platform: "" = OpenWrt; PlatformAirPort = an Apple AirPort base station
-	// over its debug SSH login (see airport.go and airport_apply.go).
-	Platform string
-	// Password: log in with this password instead of the key (the AirPort's
-	// root password is its admin password; it has no authorized_keys).
+	// Password is optional. By default the SSH client uses KeyFile.
 	Password string
+}
+
+// NewTarget loads an optional SSH password file for the OpenWrt CLI tools.
+func NewTarget(addr, user, key, knownHosts, pwFile string) (Target, error) {
+	t := Target{Addr: addr, User: user, KeyFile: key, KnownHosts: knownHosts}
+	if pwFile != "" {
+		b, err := os.ReadFile(pwFile)
+		if err != nil {
+			return Target{}, fmt.Errorf("password file: %w", err)
+		}
+		t.Password = strings.TrimRight(string(b), "\r\n")
+		if t.Password == "" {
+			return Target{}, fmt.Errorf("password file is empty")
+		}
+	}
+	return t, nil
 }
 
 type Client struct {
@@ -49,12 +60,6 @@ type Client struct {
 	t                 Target
 	mu                sync.Mutex
 	c                 *ssh.Client
-
-	// AirPort LED (airport_led.go): the running Locate blink, and the one-time
-	// note that the LED cannot be turned off.
-	ledMu  sync.Mutex
-	blink  *apBlink
-	ledOff sync.Once
 }
 
 func NewClient(t Target) *Client { return &Client{t: t} }
@@ -85,14 +90,6 @@ func (cl *Client) conn() (*ssh.Client, error) {
 		}
 		conf.Auth = []ssh.AuthMethod{ssh.PublicKeys(signer)}
 	}
-	if cl.t.Platform == PlatformAirPort {
-		// OpenSSH 5.9 on the base station: RSA host key and the algorithms of
-		// its time, none of which are in the library's defaults.
-		conf.HostKeyAlgorithms = []string{ssh.KeyAlgoRSA}
-		conf.KeyExchanges = []string{"diffie-hellman-group14-sha1"}
-		conf.Ciphers = []string{"aes128-ctr", "aes256-ctr", "aes128-cbc"}
-		conf.MACs = []string{"hmac-sha1"}
-	}
 	c, err := ssh.Dial("tcp", cl.t.Addr, conf)
 	if err != nil {
 		return nil, err
@@ -104,17 +101,6 @@ func (cl *Client) conn() (*ssh.Client, error) {
 // Run runs one command and returns stdout. The connection is reused and
 // re-dialled after an error.
 func (cl *Client) Run(cmd string) ([]byte, error) {
-	if cl.t.Platform == PlatformAirPort {
-		// Everything else in this package speaks uci, ubus and iwinfo.
-		return nil, ErrAirPort
-	}
-	return cl.run(cmd)
-}
-
-// ErrAirPort is returned for anything but reading an AirPort base station.
-var ErrAirPort = errors.New("not supported on an AirPort base station")
-
-func (cl *Client) run(cmd string) ([]byte, error) {
 	if cl.t.Addr == "local" {
 		return localRun(cmd, nil)
 	}
@@ -245,14 +231,6 @@ type Snapshot struct {
 	// RearUplink: the port number the model gives its rear uplink jack
 	// (models.Model.RearUplinkPort); 0 = the uplink is port 1.
 	RearUplink int
-	// Firmware and Country: the AirPort's own firmware version (acp syVs) and the
-	// country its radio really uses (wl country); empty when not read.
-	Firmware, Country string
-	// Thermal: board temperatures and the fan (AirPort: envstat).
-	Thermal Thermal
-	// PortsOrdered: Ports is the platform's own order of the jacks (AirPort:
-	// the WAN jack first), to be reported as it is, not with the uplink first.
-	PortsOrdered bool
 }
 
 // FDBEntry is one row of the br-lan forwarding database
@@ -313,9 +291,7 @@ type Station struct {
 }
 
 type Port struct {
-	Name, MAC string
-	Label     string // what the jack is called when the platform knows ("WAN", "LAN 1"); "" = the port_table names it
-
+	Name, MAC        string
 	Speed            int
 	SpeedCaps        int    // UniFi speed bitmap, from ethtool Supported link modes
 	Media            string // GE, 2P5GE, or 10GE from the highest supported mode
@@ -397,13 +373,6 @@ func sortVAPs(v []Radio) {
 
 // Collect reads the AP once.
 func (cl *Client) Collect() (*Snapshot, error) {
-	if cl.t.Platform == PlatformAirPort {
-		out, err := cl.run(airportScript)
-		if err != nil {
-			return nil, err
-		}
-		return ParseAirPort(out, time.Now())
-	}
 	out, err := cl.Run(collectScript)
 	if err != nil {
 		return nil, err

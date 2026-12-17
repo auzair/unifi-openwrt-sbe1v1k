@@ -22,6 +22,10 @@ configuration additionally requires its explicit flag and is unavailable on main
 UniFi firmware images remain refused in every mode. No controller or browser
 patch is part of this integration.
 
+The daemon, probe and planner target OpenWrt. For remote access they use
+an SSH key by default, with an optional password file and a known-hosts
+check. The packaged service runs locally on the SBE1V1K.
+
 # SBE1V1K telemetry
 
 The [service](../packaging/files/etc/init.d/unifi-openwrt) checks the OpenWrt board ID and starts `uow` with `-ap local`, `-telemetry-only`, `-profile-caps` and `-ft-relay=false`. The agent identifies the AP by its own `br-lan` MAC and stores adoption state in a private directory. The default `U7PRO` compatibility profile lets UniFi display an adopted AP while OpenWrt continues to manage it.

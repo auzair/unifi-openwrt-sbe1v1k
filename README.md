@@ -34,7 +34,6 @@ record the pinned source commits, overlaps and validation limits.
 | Stable port numbering and legacy-switch telemetry | Available | Available |
 | UniFi configuration, port VLANs, RADIUS, guest portal, mesh, FT relay and LED/SNMP control | Rejected | Explicit opt-in |
 | Persistent provisioning rollback and boot recovery | Inactive | Required for OpenWrt apply |
-| Experimental Apple AirPort/NetBSD backend | Telemetry only | Optional control; no new hardware validation |
 
 Both branches preserve telemetry service defaults. The `develop` CLI also
 starts with telemetry mode enabled. On develop, provisioning requires

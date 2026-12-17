@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 // owprobe reads an OpenWrt AP once (read-only) and prints the UniFi fields
-// the daemon would send. Client MACs are shortened in the output. With
-// -ap-platform airport it does the same for an Apple AirPort base station.
+// the daemon would send. Client MACs are shortened in the output.
 package main
 
 import (
@@ -22,11 +21,10 @@ func main() {
 	user := flag.String("user", "root", "ssh user")
 	key := flag.String("key", "ap_ed25519", "ssh private key for the AP")
 	kh := flag.String("known-hosts", "ap_known_hosts", "known_hosts file with the AP's host key")
-	platform := flag.String("ap-platform", "", `what the AP is: empty = OpenWrt; "airport" = an Apple AirPort base station`)
-	pwFile := flag.String("ap-password-file", "", "log in with the password in this file instead of the key (AirPort: the admin password)")
+	pwFile := flag.String("ap-password-file", "", "log in with the password in this file instead of the key")
 	raw := flag.String("raw", "", "also save the raw collection output here (mode 600)")
 	flag.Parse()
-	t, err := openwrt.NewTarget(*addr, *user, *key, *kh, *platform, *pwFile)
+	t, err := openwrt.NewTarget(*addr, *user, *key, *kh, *pwFile)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -42,7 +40,7 @@ func main() {
 		log.Fatal(err)
 	}
 	if *raw != "" {
-		out, err := cl.CollectRaw()
+		out, err := cl.Run(openwrt.CollectScript())
 		if err != nil {
 			log.Fatalf("-raw: %v", err)
 		}

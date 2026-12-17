@@ -12,7 +12,7 @@ import (
 )
 
 // A station below the radio's minimum RSSI for 30 s is kicked, with the signal
-// the snapshot has per station (the AirPort fills it from ifconfig list sta).
+// the snapshot reports for that station.
 func TestMinRSSIKick(t *testing.T) {
 	cfg := filepath.Join(t.TempDir(), "system_cfg.txt")
 	if err := os.WriteFile(cfg, []byte("stamgr.1.radio=ng\nstamgr.1.minrssi.status=true\nstamgr.1.minrssi.rssi=-75\n"), 0o600); err != nil {
