@@ -2,6 +2,14 @@
 
 # Optional LuCI package
 
+## Shared10 changes on main
+
+In **Services → UniFi OpenWrt → Settings → Wireless**, keep **Publish 802.11k neighbours to hostapd** off when usteer manages roaming. The default `manage_neighbors=0` still reports scans to UniFi. Periodic scans and controller requests have separate controls. An older core or init script may lack this option. Use the matching package set.
+
+**Last AP reading** records when collection succeeded. LuCI marks a cached sample after a collection error, independently of the last successful inform. Status and opt-in log polls skip hidden or disconnected views. Status updates replace only changed rows when the layout is stable. Log filtering survives refresh. The [browser fixture](shared10/browser.cjs) uses local, simulated RPC responses.
+
+## Package reference
+
 The core remains usable without LuCI. The small `luci-app-unifi-openwrt`
 package requires the core and LuCI base and contains native JavaScript
 views, menu registration and a narrowly scoped rpcd service. This service
@@ -12,7 +20,7 @@ expose raw controller configuration or adoption state.
 Install the matching core package first. Then install the local noarch APK
 with `apk add --allow-untrusted /tmp/luci-app-unifi-openwrt_0.1.2-r1_noarch.apk`.
 Reload rpcd and sign in again if the menu does not appear. Open **Services →
-UniFi OpenWrt**. Status refreshes every ten seconds while the page is open
+UniFi OpenWrt**. Status refreshes every ten seconds while the page is visible
 and shows the local Inform URL from Settings, with credentials and query
 parameters omitted. The controller can override the runtime destination.
 Settings controls local UCI values and obtains the model catalogue directly

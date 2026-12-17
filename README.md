@@ -4,15 +4,22 @@
 
 Run an Askey SBE1V1K on OpenWrt and see its radios, clients and Ethernet links in stock UniFi Network. The agent runs on the AP, reports through `/inform` and appears as a **U7 Pro** for compatibility. No browser extension, controller patch, database edit or UniFi API key is required.
 
-**With `apply '0'`, UniFi can still reboot the AP, disconnect or block clients, run RF scans and control LEDs.** The agent also maintains neighbor reports and forwards encrypted syslog when requested. It previews proposed OpenWrt changes and saves adoption state and controller replies locally. Both branches refuse UniFi firmware images.
+**With `apply '0'`, UniFi can still reboot the AP, disconnect or block clients, run RF scans and control LEDs.** The agent forwards encrypted syslog when requested. Scans report nearby networks to UniFi. Publishing 802.11k entries to hostapd requires a separate local opt-in. It previews proposed OpenWrt changes and saves adoption state and controller replies locally. Both branches refuse UniFi firmware images.
 
 On `main`, configure Wi-Fi, roaming, VLANs and management addresses in OpenWrt. The daemon and service reject `apply '1'`. Only [develop](https://github.com/auzair/unifi-openwrt-sbe1v1k/tree/develop#development-management-mode) can provision OpenWrt settings.
+
+## Shared10 offline audit
+
+The fixes in [`34baa0f`](https://github.com/auzair/unifi-openwrt-sbe1v1k/commit/34baa0fb10f6b930acd8e77dbf2ce97c01b2155b) on top of [`49d13c1`](https://github.com/auzair/unifi-openwrt-sbe1v1k/commit/49d13c14f9eb5d7b147f812e2b2b7e7770fbf5bb) passed the [offline regression suite](docs/shared10/results.md). The adopted packet reported 160 and 320 MHz on the two active radios. A mixed scan kept 6535 MHz on 6 GHz channel 117. LuCI shows when the last AP reading came from cache.
+
+**Leave `manage_neighbors '0'` on APs using usteer.** This is the default even when the option is absent. It keeps hostapd’s list under usteer’s control during background scans, controller requests and Wi-Fi reloads. Only a standalone AP with no other neighbor manager should opt in. The [audit](docs/shared10-heavy-audit.md) explains the safeguards and the [test guide](docs/shared10/README.md) covers both isolated FT bridge tests. The hardware results below describe earlier builds.
 
 ## What appears in UniFi
 
 | View | What this fork reports |
 | --- | --- |
 | Radios | Active 5 and 6 GHz radios, Wi-Fi 7 capability, measured stream count, channel, width and transmit power. Disabled radios are omitted. Preview also omits radios with no enabled interface. |
+| RF scans | Per-band BSS and spectrum rows. Shared radio scans filter out other bands before deduplication. |
 | Clients | Associated stations under their AP, including channel, signal, negotiated rates, retries and traffic counters when the driver provides them. |
 | Ethernet | `wan` as the uplink on Port 1. `lan1`, `lan2` and `lan3` are Ports 2–4. The agent distinguishes port capability from negotiated speed. |
 | Topology | LLDP neighbors on physical ports. When multiple chassis appear on `wan`, only neighbors advertising the default gateway's management IP are retained there. |

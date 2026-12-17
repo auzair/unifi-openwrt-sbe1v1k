@@ -4,7 +4,7 @@ This integration combines the outstanding improvements identified in the Decembe
 
 ## Operating modes
 
-Both branches default to `apply=0` and preview proposed settings. UniFi can reboot the AP, disconnect and block clients, request scans, control LEDs and request encrypted syslog forwarding. Background scanning and neighbor reports work in preview. The agent saves adoption state and controller replies in its private directory.
+Both branches default to `apply=0` and preview proposed settings. UniFi can reboot the AP, disconnect and block clients, request scans, control LEDs and request encrypted syslog forwarding. Background scans report nearby networks in preview. The Shared10 changes on main make publication to hostapd a separate opt-in, disabled by default. Leave it disabled with usteer. The agent saves adoption state and controller replies in its private directory.
 
 Only `develop` accepts `apply=1`. Portal, mesh uplink, FT relay and SNMP options require provisioning. Both branches refuse UniFi firmware images and omit radios disabled in OpenWrt.
 

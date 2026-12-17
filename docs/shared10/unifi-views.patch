@@ -1,0 +1,45 @@
+diff --git a/packaging/luci/htdocs/luci-static/resources/view/unifi-openwrt/logs.js b/packaging/luci/htdocs/luci-static/resources/view/unifi-openwrt/logs.js
+index 9b0f8e6..fdfeb41 100644
+--- a/packaging/luci/htdocs/luci-static/resources/view/unifi-openwrt/logs.js
++++ b/packaging/luci/htdocs/luci-static/resources/view/unifi-openwrt/logs.js
+@@ -23,7 +23,7 @@ return view.extend({
+ 			if (refreshing) return Promise.resolve();
+ 			refreshing = true;
+-			return fetchLogs().then(function(next) { text = next; renderLines(); }).finally(function() { refreshing = false; });
++			return fetchLogs().then(function(next) { if (output.isConnected && text !== next) { text = next; renderLines(); } }).finally(function() { refreshing = false; });
+ 		}
+-		poll.add(function() { return auto.checked ? refresh() : Promise.resolve(); }, 10);
++		poll.add(function() { return auto.checked && output.isConnected && !document.hidden ? refresh() : Promise.resolve(); }, 10);
+ 		return E('div', {}, [E('h2', {}, _('UniFi OpenWrt logs')),
+ 			E('p', {}, _('Last 100 matching lines, limited to 16 KiB, from OpenWrt’s existing system log. No persistent log file is created. Review private identifiers before sharing.')),
+diff --git a/packaging/luci/htdocs/luci-static/resources/view/unifi-openwrt/status.js b/packaging/luci/htdocs/luci-static/resources/view/unifi-openwrt/status.js
+index 2379419..b3f53e0 100644
+--- a/packaging/luci/htdocs/luci-static/resources/view/unifi-openwrt/status.js
++++ b/packaging/luci/htdocs/luci-static/resources/view/unifi-openwrt/status.js
+@@ -89,5 +89,25 @@ return view.extend({
+ 	render: function(s) {
+ 		var panel = E('div', {}, [renderStatus(s)]);
+-		poll.add(function() { return readStatus().then(function(next) { dom.content(panel, renderStatus(next)); }); }, 10);
++		var pending;
++		function visible() { return panel.isConnected && !document.hidden; }
++		poll.add(function() {
++			if (!visible()) return Promise.resolve();
++			if (pending) return pending;
++			pending = readStatus().then(function(next) {
++				if (!visible()) return;
++				var current = panel.firstElementChild, updated = renderStatus(next);
++				if (current && current.isEqualNode(updated)) return;
++				// Preserve the table and focus on stable rows. Neither table has handlers.
++				if (current && current.tagName === 'TABLE' && updated.tagName === 'TABLE' &&
++				    current.rows.length === updated.rows.length) {
++					Array.from(updated.rows).forEach(function(row, i) {
++						if (!current.rows[i].isEqualNode(row)) current.rows[i].replaceWith(row);
++					});
++				} else {
++					dom.content(panel, updated);
++				}
++			}).finally(function() { pending = null; });
++			return pending;
++		}, 10);
+ 		return E('div', {}, [E('h2', {}, _('UniFi OpenWrt status')),
+ 			panel]);

@@ -1,0 +1,3 @@
+# Unified diffs prefix context lines with a space, including tab-indented code.
+telemetry.patch whitespace=-space-before-tab
+unifi-views.patch whitespace=-space-before-tab

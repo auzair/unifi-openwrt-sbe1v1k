@@ -18,8 +18,8 @@ does not shift the 5 and 6 GHz indexes. Provisioning also reports idle enabled
 radios. Both modes omit radios explicitly disabled in OpenWrt.
 
 Controller commands can reboot the AP, disconnect or block clients, request
-RF scans and change LED or Locate state. Background scans and 802.11k
-neighbor updates run subject to the existing scan controls. A local agent
+RF scans and change LED or Locate state. Background scanning has its own
+control. Hostapd publication defaults to off in this tree. A local agent
 can forward encrypted syslog. Plain syslog configuration through OpenWrt
 logd, SNMP, the guest portal, mesh uplink and FT relay require provisioning.
 Portal requests are serialized through the inform loop.
@@ -43,6 +43,12 @@ The [service](../packaging/files/etc/init.d/unifi-openwrt) checks the OpenWrt bo
 | [Session](../internal/device/session.go) | Measured fields and the agent's adoption state | Serialized reports. Simulator statistics are used only when there is no live collector. |
 
 The model limits wired-client placement. A MAC learned on a LAN port can appear in `mac_table` and the controller's `last_connection` while the topology shows its parent as the upstream gateway. Ethernet byte counters are cumulative. Neither LLDP nor those counters directly instruct the browser to animate a link.
+
+## Shared10 runtime checks
+
+The [Shared10 audit](shared10-heavy-audit.md) covers collection, adopted payloads, RF scans, neighbor ownership and LuCI. A failed collection can reuse the last snapshot. Local status exposes `last_sample` and `sample_cached` separately from the inform timestamp. See the [field map](field-map.md#reading-the-shared10-results).
+
+The scanner reports BSSes to UniFi with neighbor publication disabled. Both forced and background scans use [the same band filter](../internal/openwrt/scan.go). The [ownership tests](../internal/openwrt/shared10_test.go) use private shell fixtures. The [privileged tests](shared10/results.md#isolated-ft-relay-tests) exercise the relay package in Linux network namespaces. Main still rejects FT relay activation.
 
 ## Upstream technical reference
 
@@ -1054,7 +1060,7 @@ time as timeout, and redirects to `url`. A forged cookie gets 403.
 
 ## RF scan and 802.11k neighbour list
 
-Code: `internal/openwrt/scan.go`, `internal/openwrt/rrm.go`, `cmd/m2/scan.go`.
+Code: `internal/openwrt/scan.go`, `internal/openwrt/rrm.go`, `cmd/uow/scan.go`.
 
 ### What the controller reads
 
@@ -1081,18 +1087,19 @@ From the decompiled controller (`UQKIrjV`, `DRUVu`, `gliBtHTTrWRd`):
 
 ### Scanning on OpenWrt
 
-`iw dev X survey dump; iw dev X scan ap-force; iw dev X survey dump` per
-radio, a few channels per step so clients get the radio back in between.
-Utilization = busy / active per 20 MHz channel (the in-use channel's counters
-are cumulative, so the difference is used); 40/80 MHz blocks when all their
-channels were seen. Results are taken from each step's output (the kernel
-drops BSS entries after about 30 s).
+The agent reads the enabled primaries from `iw phy`, selects the current
+band and requests a few channels per step. It filters shared BSS cache
+entries by frequency before deduplicating them. The before/after surveys
+are selected by band too. Complete 40 and 80 MHz blocks use only their
+own 20 MHz channels. Air time counters are matched to the active interface
+frequency for telemetry. The scanner retains the timestamp of the last
+survey when only the BSS list changes.
 
 - `cmd scan` / `spectrum-scan` from the controller scan every radio.
 - A background scan every 15 minutes runs only on radios with no clients and
   no mesh uplink: Going off-channel, even briefly, makes clients leave.
 - The scanner uses existing AP interfaces and leaves disabled radios alone.
-- An RF scan on a radio with clients disconnects them, as on a real UAP.
+- Forced off-channel scans can disrupt clients even when periodic scans are disabled.
 
 ath10k limits seen: A full-band scan from an AP-mode 5 GHz interface may only
 find the own channel (hence the small steps); the 2.4 GHz radio reported
@@ -1100,15 +1107,24 @@ survey data only for channel 1 and the channel in use.
 
 ### 802.11k neighbour list
 
-UniFi has no central steering: Each AP applies what system_cfg says. With a
-WLAN's 802.11k on (`aaa.N.11k.status=enabled` or `-force-11k` -> `ieee80211k 1`), hostapd's
-neighbour list still holds only itself. The daemon adds sibling BSSes from
-its scans (same SSID, matched to a LAN device as above, remembered for an
-hour) and its own BSS of the same SSID on the other band, with
-`ubus call hostapd.<if> rrm_nr_set` (own entry from `rrm_nr_get_own` first),
-every 5 minutes and right after each Wi-Fi reload (hostapd forgets the list
-on restart). Element: BSSID, BSSID info `0x08af` (+`0x1000` VHT on 5 GHz),
-the 20 MHz operating class (81, 115, 118, 121, 125), channel, PHY type 7/9.
+The local `manage_neighbors` setting defaults to `0`. With that setting
+the scanner never calls `rrm_nr_set`. This applies to scan completion,
+scheduled synchronization and Wi-Fi reloads. UniFi scan reporting continues.
+Keep this default whenever usteer or another service owns hostapd’s list.
+
+Only a standalone AP can opt into `-manage-neighbors`. The agent checks
+for usteer installation, process and ubus objects on the target. It requires
+a readable hostapd entry and list. Existing peers must match the proposed
+entries exactly. Unknown peers, changed attributes, empty candidates and
+unchanged lists suppress the bulk update. It rechecks the service, local
+entry and list before writing. A final read and write are separate operations.
+Another writer can race them. Use a single owner. An obsolete entry can
+therefore prevent further additions until the owner refreshes the list.
+
+The report body uses the primary 20 MHz class. On 6 GHz it uses class 131
+or class 136 for 5935 MHz, HE PHY 14 and BSSID information `0x40af`.
+The [audit](shared10-heavy-audit.md#scan-and-neighbor-reporting) includes
+the source references and byte-level example.
 
 ## 802.11r: Fast roaming with UniFi APs
 

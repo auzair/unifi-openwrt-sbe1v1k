@@ -26,5 +26,15 @@ For an adopted SBE1V1K with `apply=0`, start with the [collector](../internal/op
 | `vap_table[].id`, `essid`, `bssid`, `channel` | Match each active BSS to its UniFi WLAN short ID via `wlan_ids` or the saved controller configuration. OpenWrt can keep an SSID active even when its controller counterpart is disabled. |
 | `vap_table[].sta_table` | iwinfo associations and hostapd client data supply signal, noise, rate, MCS, width and counters. Check that the active BSS has a hostapd ubus object. |
 | `tx_retries_mov`, `wifi_tx_attempts_mov`, `wifi_tx_dropped_mov` | Station packet, retry and failure counters feed per-report changes. VAP totals and client deltas cover different scopes. |
+| `radio_table[].scan_table` | Only BSSes on the requested band enter the scan cache. The primary frequency determines the channel. Valid 6 GHz HE/EHT operation segments supply the center and width. |
+| `radio_table[].spectrum_table` | Per-band 20 MHz survey rows and 40/80 MHz blocks with complete coverage. `spectrum_table_time` measures the age of the survey even if a later BSS scan produced no survey. |
+
+### Reading the Shared10 results
+
+The [adopted packet test](../internal/device/shared10_test.go) covers measured memory, EHT160/EHT320 and channel utilization. Invalid or incomplete memory readings omit the memory fields. Survey counters must come from the matching in-use MHz block. A missing baseline, counter reset or channel change can produce zero utilization. Zero alone does not establish an idle radio.
+
+Check `last_sample` and `sample_cached` in local runtime status alongside `last_successful_inform`. A collection error can leave the previous snapshot in use even when the controller accepts a new inform. LuCI labels a cached reading. These fields describe snapshot collection, not the freshness of every statistic.
+
+The [scan fixture](../internal/openwrt/shared10_test.go) checks 6535 MHz on channel 117 independently of the active-radio width. UniFi receives scan rows with `manage_neighbors=0`. That setting leaves hostapd’s neighbor list untouched. See the [offline results](shared10/results.md).
 
 AirView is unavailable. See [observed results and limits](lab-validation.md) for checks that distinguish reporting errors from controller display behavior.

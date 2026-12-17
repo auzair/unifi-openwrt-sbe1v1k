@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Test input for cmd/uow at 49d13c1. No agent loop or real host utilities.
+package main
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/auzair/unifi-openwrt-sbe1v1k/internal/device"
+	"github.com/auzair/unifi-openwrt-sbe1v1k/internal/openwrt"
+)
+
+// Inspect only the decoder's decisions. Never dispatch these actions.
+func TestShared10PreviewReplies(t *testing.T) {
+	if managementBuild || (runMode{}).validate() != nil || (runMode{apply: true}).validate() == nil {
+		t.Fatal("expected main with preview only")
+	}
+	for _, tc := range []struct {
+		cmd  string
+		want []string
+	}{
+		{"restart", []string{"reboot"}},
+		{"scan", []string{"scan"}},
+		{"spectrum-scan", []string{"spectrum-scan"}},
+		{"locate", []string{"locate:on"}},
+		{"upgrade", nil},
+		{"setdefault", nil},
+	} {
+		t.Run(tc.cmd, func(t *testing.T) {
+			x := &device.Session{StateDir: t.TempDir()}
+			x.S.Adopted = true
+			raw, err := json.Marshal(map[string]string{"_type": "cmd", "cmd": tc.cmd})
+			if err != nil {
+				t.Fatal(err)
+			}
+			o, err := x.Handle(raw, time.Unix(1800000000, 0))
+			if err != nil || !slices.Equal(o.Actions, tc.want) || o.Reset != (tc.cmd == "setdefault") {
+				t.Fatalf("actions=%q reset=%t err=%v", o.Actions, o.Reset, err)
+			}
+		})
+	}
+}
+
+// Simulate a different neighbor-list writer. This records what the agent asks
+// hostapd to set. It makes no assumption about what a real hostapd would accept.
+func TestShared10NeighborReplacement(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	calls := filepath.Join(dir, "calls")
+	t.Setenv("CALLS", calls)
+	const shim = `#!/bin/sh
+case "$1 $2 $3" in
+  "call hostapd.test rrm_nr_get_own") echo '{"value":["02:00:00:00:00:01","Example","aa"]}' ;;
+  "call hostapd.test rrm_nr_list") echo '{"list":[["02:00:00:00:00:02","Example","bb"]]}' ;;
+  "call hostapd.test rrm_nr_set") echo "$4" >> "$CALLS" ;;
+  *) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "ubus"), []byte(shim), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ap := openwrt.NewClient(openwrt.Target{Addr: "local"})
+	defer ap.Close()
+	v := openwrt.Radio{Mode: "Master", Iface: "test", SSID: "Example", BSSID: "02:00:00:00:00:01"}
+	sc := scanner{snap: &openwrt.Snapshot{Radios: []openwrt.Radio{{Band: "na", Channel: 36, VAPs: []openwrt.Radio{v}}}}}
+	sc.syncRRM(ap)
+	if _, err := os.Stat(calls); !os.IsNotExist(err) {
+		t.Fatal("unexpected write without scan results")
+	}
+	sc.results = map[string]openwrt.ScanResult{"na": {Band: "na"}}
+	sc.syncRRM(ap)
+	var req struct{ List [][]string }
+	raw, err := os.ReadFile(calls)
+	if err != nil || json.Unmarshal(raw, &req) != nil || len(req.List) != 1 || !slices.Equal(req.List[0], []string{v.BSSID, v.SSID, "aa"}) {
+		t.Fatalf("expected own entry only in stub request, err=%v", err)
+	}
+	t.Log("no results: no write, empty completed scan: request omitted the existing peer")
+}
+
+// Known failing input. Check the active channel against the scan, spectrum
+// and same-AP neighbor paths, with a 5 GHz control. No scan runs.
+func TestShared10SixGHz(t *testing.T) {
+	for _, tc := range []struct {
+		band string
+		freq int
+		ch   int
+		raw  string
+	}{
+		{"na", 5180, 36, "BSS 02:00:00:00:00:05\n\tfreq: 5180\n\tSSID: Example\n"},
+		{"6e", 6535, 117, "BSS 02:00:00:00:00:06\n\tfreq: 6535\n\tSSID: Example\n"},
+	} {
+		t.Run(tc.band, func(t *testing.T) {
+			bss := openwrt.ParseScan(tc.raw)
+			if len(bss) != 1 || bss[0].Freq != tc.freq {
+				t.Fatal("invalid scan fixture")
+			}
+			if bss[0].Channel != tc.ch {
+				t.Errorf("scan channel=%d want %d", bss[0].Channel, tc.ch)
+			}
+			rows := openwrt.Spectrum([]openwrt.ChanSurvey{{Freq: tc.freq, Active: 100, Busy: 20}}, tc.band)
+			if len(rows) != 1 || rows[0].Channel != tc.ch {
+				t.Errorf("spectrum rows=%d want channel %d", len(rows), tc.ch)
+			}
+			if tc.band == "6e" {
+				mixed := openwrt.Spectrum([]openwrt.ChanSurvey{
+					{Freq: 5180, Active: 40, Busy: 5},
+					{Freq: tc.freq, Active: 100, Busy: 20},
+				}, tc.band)
+				var centers []int
+				for _, row := range mixed {
+					centers = append(centers, row.CenterFreq)
+				}
+				if !slices.Equal(centers, []int{tc.freq}) {
+					t.Errorf("shared survey 6e centers=%v want [%d]", centers, tc.freq)
+				}
+			}
+			v := openwrt.Radio{Mode: "Master", Iface: "other", SSID: "Example", BSSID: bss[0].BSSID}
+			s := &openwrt.Snapshot{Radios: []openwrt.Radio{{Band: tc.band, Channel: tc.ch, VAPs: []openwrt.Radio{v}}}}
+			nb := openwrt.OwnOtherBands(s, v.SSID, "source")
+			if len(nb) != 1 {
+				t.Fatal("missing paired BSS")
+			}
+			el, err := openwrt.NeighborElement(nb[0])
+			buf, decodeErr := hex.DecodeString(el)
+			if err != nil || decodeErr != nil || len(buf) != 13 {
+				t.Fatal("invalid neighbor element")
+			}
+			if nb[0].Freq != tc.freq {
+				t.Errorf("neighbor frequency=%d want %d (class=%d channel=%d PHY=%d)", nb[0].Freq, tc.freq, buf[10], buf[11], buf[12])
+			}
+		})
+	}
+}

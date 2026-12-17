@@ -1,0 +1,59 @@
+diff --git a/internal/device/session.go b/internal/device/session.go
+index 3f90954..8e09014 100644
+--- a/internal/device/session.go
++++ b/internal/device/session.go
+@@ -129,4 +129,7 @@ func (x *Session) Payload(now time.Time) ([]byte, error) {
+ 	}
+ 	if x.Extra != nil {
++		// The model template contains simulator radios. A partial collector
++		// must never fall back to that inventory.
++		delete(m, "radio_table")
+ 		for k, v := range x.Extra() {
+ 			m[k] = v
+diff --git a/internal/openwrt/collect.go b/internal/openwrt/collect.go
+index 9cf756f..0d8d8f8 100644
+--- a/internal/openwrt/collect.go
++++ b/internal/openwrt/collect.go
+@@ -737,5 +737,5 @@ func parseRadio(iface, phy string, secs *secMap) (Radio, error) {
+ 	}
+ 	r.Width = 20
+-	for _, w := range []int{160, 80, 40} {
++	for _, w := range []int{320, 160, 80, 40} {
+ 		if strings.HasSuffix(info.HTMode, strconv.Itoa(w)) {
+ 			r.Width = w
+@@ -783,4 +783,7 @@ func parseRadio(iface, phy string, secs *secMap) (Radio, error) {
+ 		}
+ 	}
++	// A shared wiphy can return several in-use blocks in either order.
++	// Bind survey counters to the interface frequency before taking deltas.
++	matched := false
+ 	for _, line := range strings.Split(string(secs.get("survey "+iface)), "\n") {
+ 		k, v, ok := strings.Cut(line, ":")
+@@ -788,4 +791,16 @@ func parseRadio(iface, phy string, secs *secMap) (Radio, error) {
+ 			continue
+ 		}
++		if strings.TrimSpace(k) == "frequency" {
++			f := strings.Fields(v)
++			matched = false
++			if len(f) == 4 && f[1] == "MHz" && f[2] == "[in" && f[3] == "use]" {
++				mhz, err := strconv.ParseFloat(f[0], 64)
++				matched = err == nil && info.Frequency > 0 && mhz == float64(info.Frequency)
++			}
++			continue
++		}
++		if !matched {
++			continue
++		}
+ 		n := atoi(strings.TrimSuffix(strings.TrimSpace(v), " ms"))
+ 		switch strings.TrimSpace(k) {
+diff --git a/internal/openwrt/unifi.go b/internal/openwrt/unifi.go
+index b17c164..dd120cf 100644
+--- a/internal/openwrt/unifi.go
++++ b/internal/openwrt/unifi.go
+@@ -225,5 +225,5 @@ func (s *Snapshot) Fields(prev *Snapshot, info CfgInfo, caps map[string]RadioCap
+ 		cuTotal, cuRx, cuTx := 0, 0, 0
+ 		if prev != nil {
+-			if pr := prev.radio(r); pr != nil {
++			if pr := prev.radio(r); pr != nil && pr.Band == r.Band && pr.Channel == r.Channel && pr.Survey.Active > 0 {
+ 				if d := r.Survey.Active - pr.Survey.Active; d > 0 {
+ 					cuTotal = pct(r.Survey.Busy-pr.Survey.Busy, d)
