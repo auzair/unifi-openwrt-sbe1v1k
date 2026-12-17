@@ -5,6 +5,10 @@ config unifi 'main'
 	option inform_url 'http://192.0.2.1:8080/inform'
 	option state_dir '/etc/unifi-openwrt/state'
 	option uplink_port 'wan'
+	# Optional 15-minute LAN adoption window. Restrict extra sources
+	# to the controller IP or CIDR. Empty permits the AP's subnet.
+	option discovery '0'
+	option discovery_from ''
 	# Match existing OpenWrt SSIDs to UniFi WLAN short IDs.
 	# option wlan_ids 'Example=2'
 

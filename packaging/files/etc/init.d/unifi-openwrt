@@ -19,6 +19,10 @@ start_service() {
 	config_get inform_url main inform_url ''
 	config_get hostname main hostname OpenWrt
 	config_get uplink_port main uplink_port wan
+	local discovery discovery_from
+	config_get discovery main discovery 0
+	config_get discovery_from main discovery_from ''
+	case "$discovery" in 0|1) ;; *) echo 'Invalid discovery setting' >&2; return 1;; esac
 	config_get wlan_ids main wlan_ids ''
 	config_get state_dir main state_dir /etc/unifi-openwrt/state
 	[ -n "$inform_url" ] || { echo 'unifi-openwrt: inform_url is required' >&2; return 1; }
@@ -64,6 +68,10 @@ start_service() {
 		-history-keep "$history_keep" -inform-every "${inform_every}s" \
 		-inform-trace=$([ "$inform_trace" = 1 ] && echo true || echo false)
 	[ -z "$console" ] || procd_append_param command -console "$console"
+	if [ "$discovery" = 1 ]; then
+		procd_append_param command -discovery
+		[ -z "$discovery_from" ] || procd_append_param command -discovery-from "$discovery_from"
+	fi
 	procd_set_param file /etc/config/unifi-openwrt
 	procd_set_param respawn 3600 5 5
 	procd_set_param stdout 1

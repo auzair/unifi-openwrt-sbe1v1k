@@ -29,14 +29,17 @@ record the pinned source commits, overlaps and validation limits.
 | Measured Askey telemetry, WAN LLDP, 4×4 5/6 GHz and Ethernet capabilities | Enabled | Enabled |
 | Atomic controller-state writes, bounded history, cached configuration parsing and inform timing | Enabled | Enabled |
 | `uow -doctor`, `-status`, `-temperature`, optional LuCI diagnostics | Available | Available |
+| IPv6 controller addresses | Supported | Supported |
+| LAN discovery for adoption | Off by default | Off by default |
 | Stable port numbering and legacy-switch telemetry | Available | Available |
 | UniFi configuration, port VLANs, RADIUS, guest portal, mesh, FT relay and LED/SNMP control | Rejected | Explicit opt-in |
 | Persistent provisioning rollback and boot recovery | Inactive | Required for OpenWrt apply |
 | Experimental Apple AirPort/NetBSD backend | Telemetry only | Optional control; no new hardware validation |
 
 Both branches preserve telemetry service defaults. The `develop` CLI also
-starts with telemetry mode enabled. A development service requires
-`telemetry_only=0` and `apply=1` before UniFi can change OpenWrt. Portal,
+starts with telemetry mode enabled. On develop, provisioning requires
+`telemetry_only=0` and `apply=1`. Independent SNMP control requires
+`telemetry_only=0` and `apply_snmp=1`. Portal,
 mesh and FT remain separate opt-in settings. Use `main` on the existing APs.
 
 The optional LuCI package exposes status, cached diagnostics and bounded logs.
@@ -64,6 +67,7 @@ lldpcli show neighbors
 - Bind `lldpd` to `wan`, `lan1`, `lan2` and `lan3`. Verify that the actual upstream neighbor is visible on `wan`. Filtering affects the report sent to UniFi. It leaves the raw LLDP neighbor list intact.
 - If you already run another `unifi-openwrt` service, keep its private state and configuration. The SSH installer refuses to replace an existing installation during first setup. Do not run two agents for the same AP.
 - Use a trusted management network. The default inform destination uses TCP 8080. The agent's adoption responder listens on TCP 2222, separate from OpenWrt SSH.
+- Leave `discovery=0` for normal adoption. With `discovery=1`, an unadopted AP announces itself for up to 15 minutes at service start or after removal from UniFi. Set `discovery_from` to the controller address or CIDR. Leaving it empty allows any host on the AP's subnet to adopt during that window. [Discovery details](docs/internals.md#discovery)
 
 ## Build and install one AP
 
@@ -151,4 +155,4 @@ Run `sh tools/check.sh` on Linux for formatting, module verification, vet, Go te
 
 See [how the telemetry works](docs/internals.md), [how to review upstream changes](docs/upstream.md) and [contributing](CONTRIBUTING.md). This fork builds on [Antonio Costa's unifi-openwrt](https://github.com/antoniocosta/unifi-openwrt). The upstream project also supports controller management and additional hardware.
 
-This independent project is unaffiliated with Ubiquiti and OpenWrt. UniFi's unofficial device protocol can change between controller versions. See the [GPL-2.0-or-later license](LICENSE), [third-party notices](NOTICE) and [upstream contributor credits](https://github.com/antoniocosta/unifi-openwrt/blob/0134660334713bc78a339292cc9210cb031c2b6f/README.md#credits).
+This independent project is unaffiliated with Ubiquiti and OpenWrt. UniFi's unofficial device protocol can change between controller versions. See the [GPL-2.0-or-later license](LICENSE), [third-party notices](NOTICE) and [upstream contributor credits](https://github.com/antoniocosta/unifi-openwrt/blob/1b9c925eeea65000ea4c51ddd0f5bea718890848/README.md#credits).

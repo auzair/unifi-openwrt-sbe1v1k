@@ -107,11 +107,49 @@ func TestU7PG2HostnameInformURL(t *testing.T) {
 	if calls != 1 {
 		t.Errorf("%d lookups, want 1 (cached)", calls)
 	}
-	for _, u := range []string{"http://nowhere.test:8080/inform", "http://[fd00::1]:8080/inform", "http://"} {
+	for _, u := range []string{"http://nowhere.test:8080/inform", "http://[fe80::1]:8080/inform", "http://"} {
 		d.InformURL = u
 		if _, err := PendingInform(d); err == nil {
 			t.Errorf("%s accepted", u)
 		}
+	}
+}
+
+// A controller that is reached over IPv6 only: A literal, a link-local
+// literal with its interface, and a name without an IPv4 address.
+func TestInformIPv6(t *testing.T) {
+	old := lookupIP
+	defer func() { lookupIP = old }()
+	lookupIP = func(h string) ([]net.IP, error) {
+		if h == "v6only.test" {
+			return []net.IP{net.ParseIP("fe80::9"), net.ParseIP("2001:db8::7")}, nil
+		}
+		return nil, errors.New("no such host")
+	}
+	for u, want := range map[string]string{
+		"http://[2001:db8::1]:8080/inform":      "2001:db8::1",
+		"http://[fe80::1%25br-lan]:8080/inform": "fe80::1%br-lan",
+		"[fe80::1%br-lan]:8080":                 "fe80::1%br-lan",
+		"http://v6only.test:8080/inform":        "2001:db8::7",
+		"http://[::ffff:192.0.2.7]:8080/inform": "192.0.2.7",
+	} {
+		if ip, err := InformIP(u); err != nil || ip != want {
+			t.Errorf("InformIP(%s) = %q, %v, want %q", u, ip, err, want)
+		}
+	}
+}
+
+// The controller answers HTTP 400 to an inform_ip that carries an interface
+// (seen on Network 10.6): It is reported without.
+func TestInformIPReportedWithoutZone(t *testing.T) {
+	d := testDevice()
+	d.InformURL = "http://[fe80::1%25br-lan]:8080/inform"
+	m, err := U7PG2Fields(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m["inform_ip"] != "fe80::1" || m["inform_url"] != d.InformURL {
+		t.Errorf("inform_ip %v, inform_url %v", m["inform_ip"], m["inform_url"])
 	}
 }
 

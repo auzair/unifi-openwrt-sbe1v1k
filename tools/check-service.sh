@@ -22,6 +22,8 @@ config_get_bool() { export "$1=$test_enabled"; }
 config_get() {
 	case "$3" in
 		inform_url) value=http://192.0.2.1:8080/inform ;;
+		discovery) value=${test_discovery-$4} ;;
+		discovery_from) value=${test_from-$4} ;;
 		uplink_port) value=${test_port-$4} ;;
         profile_caps) value=${test_profile-$4} ;;
         ssh_port) value=${test_ssh-$4} ;;
@@ -65,6 +67,13 @@ if grep -Eq '^-((apply|mesh-uplink|portal-listen)(=|$)|ft-relay(=true)?$)' args;
 	echo 'Unexpected management flag' >&2
 	exit 1
 fi
+if grep -q '^-discovery' args; then echo 'Discovery enabled by default' >&2; exit 1; fi
+test_discovery=1 test_from=192.0.2.10
+start_service
+for arg in -discovery -discovery-from 192.0.2.10; do grep -Fxq -e "$arg" args; done
+test_discovery=invalid
+if start_service 2>/dev/null; then echo 'Accepted invalid discovery' >&2; exit 1; fi
+unset test_discovery test_from
 test_profile=0 test_ssh=2223 test_console=192.0.2.2 test_hw=16384
 start_service
 for arg in -profile-caps=false :2223 -console 192.0.2.2 -hw-caps 16384; do grep -Fxq -e "$arg" args; done

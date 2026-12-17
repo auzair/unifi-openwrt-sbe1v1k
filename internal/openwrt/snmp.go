@@ -104,7 +104,9 @@ func SNMPConfig(cfg map[string]string) (string, error) {
 }
 
 // SyncSNMP installs or removes the snmpd config; the init script runs snmpd
-// while the file exists (a reload starts or stops it).
+// while the file exists (a reload starts or stops it). An unchanged config
+// whose snmpd is not running is reloaded too: snmpd may have been installed
+// later, and OpenWrt's own snmpd service may hold port 161.
 func (cl *Client) SyncSNMP(conf string) (changed bool, err error) {
 	script := `set -e
 umask 077
@@ -115,9 +117,15 @@ if [ ! -s "$f.new" ]; then
 	[ -e "$f" ] || { echo same; exit 0; }
 	rm -f "$f"; /etc/init.d/unifi-openwrt reload; echo changed; exit 0
 fi
-[ -x /usr/sbin/snmpd ] || { rm -f "$f.new"; echo nosnmpd; exit 0; }
-if cmp -s "$f.new" "$f"; then rm -f "$f.new"; echo same; exit 0; fi
-mv "$f.new" "$f"
+same=0
+if cmp -s "$f.new" "$f"; then same=1; rm -f "$f.new"; else mv "$f.new" "$f"; fi
+[ -x /usr/sbin/snmpd ] || { echo nosnmpd; exit 0; }
+if [ $same = 1 ]; then
+	# snmpd installed after the config was written, or its own service holds the port
+	ubus call service list '{"name":"unifi-openwrt"}' 2>/dev/null |
+		jsonfilter -e '@["unifi-openwrt"].instances.snmp.running' 2>/dev/null |
+		grep -q true && { echo same; exit 0; }
+fi
 /etc/init.d/unifi-openwrt reload
 echo changed`
 	out, err := cl.RunStdin("sh -c "+shQuote(script), []byte(conf))
@@ -126,7 +134,7 @@ echo changed`
 	}
 	switch strings.TrimSpace(string(out)) {
 	case "nosnmpd":
-		return true, fmt.Errorf("SNMP is on in the UniFi but snmpd is not installed (apk add snmpd)")
+		return true, fmt.Errorf("SNMP is on in the UniFi but snmpd is not installed (apk add snmpd, then /etc/init.d/unifi-openwrt reload)")
 	case "changed":
 		return true, nil
 	}

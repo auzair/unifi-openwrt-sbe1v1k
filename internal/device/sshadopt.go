@@ -46,9 +46,30 @@ type SSHAdopt struct {
 	AllowFunc func(host string) bool
 	HostKey   string // path to the PEM host key (created mode 600)
 	Requests  chan AdoptRequest
-	mu        sync.Mutex
-	ln        net.Listener
+	// Guests admits sources that are not allowed otherwise, while the AP
+	// announces itself (discovery). Nil = none.
+	Guests GuestGate
+	mu     sync.Mutex
+	ln     net.Listener
+	guests int // open guest connections
 }
+
+// GuestGate lets hosts that the AP does not know as its controller adopt it
+// for a short time. A guest connection is checked when it is accepted and
+// again for each command, because it can be held open: Only the first
+// set-adopt of a window is taken, and it closes the window for every guest.
+type GuestGate interface {
+	// Admit: host may connect now.
+	Admit(host string) bool
+	// Claim is called for every set-adopt, from a guest or not. It closes
+	// the window and reports whether it was still open.
+	Claim() bool
+}
+
+const (
+	maxGuests     = 4 // guest connections at a time
+	guestDeadline = 30 * time.Second
+)
 
 var (
 	setAdoptRE = regexp.MustCompile(`set-adopt\s+(\S+)\s+([0-9a-fA-F]{32})`)
@@ -94,12 +115,21 @@ func (s *SSHAdopt) Start() error {
 				return
 			}
 			host, _, _ := net.SplitHostPort(c.RemoteAddr().String())
+			guest := false
 			if !s.allowed(host) {
-				log.Printf("ssh-adopt: refused connection from %s (not the console)", host)
-				c.Close()
-				continue
+				if s.Guests == nil || !s.Guests.Admit(host) {
+					log.Printf("ssh-adopt: refused connection from %s (not the console)", host)
+					c.Close()
+					continue
+				}
+				if !s.guestSlot(1) {
+					log.Printf("ssh-adopt: refused connection from %s (too many at once)", host)
+					c.Close()
+					continue
+				}
+				guest = true
 			}
-			go s.serve(c, cfg, host)
+			go s.serve(c, cfg, host, guest)
 		}
 	}()
 	return nil
@@ -117,9 +147,24 @@ func (s *SSHAdopt) Close() {
 	}
 }
 
-func (s *SSHAdopt) serve(c net.Conn, cfg *ssh.ServerConfig, peer string) {
+// guestSlot takes (1) or frees (-1) one of the guest connections.
+func (s *SSHAdopt) guestSlot(d int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if d > 0 && s.guests >= maxGuests {
+		return false
+	}
+	s.guests += d
+	return true
+}
+
+func (s *SSHAdopt) serve(c net.Conn, cfg *ssh.ServerConfig, peer string, guest bool) {
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(2 * time.Minute))
+	if guest {
+		defer s.guestSlot(-1)
+		c.SetDeadline(time.Now().Add(guestDeadline))
+	}
 	_, chans, reqs, err := ssh.NewServerConn(c, cfg)
 	if err != nil {
 		log.Printf("ssh-adopt: handshake: %v", err)
@@ -135,11 +180,11 @@ func (s *SSHAdopt) serve(c net.Conn, cfg *ssh.ServerConfig, peer string) {
 		if err != nil {
 			continue
 		}
-		go s.session(ch, in, peer)
+		go s.session(ch, in, peer, guest)
 	}
 }
 
-func (s *SSHAdopt) session(ch ssh.Channel, in <-chan *ssh.Request, peer string) {
+func (s *SSHAdopt) session(ch ssh.Channel, in <-chan *ssh.Request, peer string, guest bool) {
 	defer ch.Close()
 	for req := range in {
 		switch req.Type {
@@ -147,7 +192,7 @@ func (s *SSHAdopt) session(ch ssh.Channel, in <-chan *ssh.Request, peer string) 
 			var p struct{ Cmd string }
 			ssh.Unmarshal(req.Payload, &p)
 			req.Reply(true, nil)
-			s.command(p.Cmd, peer)
+			s.command(p.Cmd, peer, guest)
 			ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
 			return
 		case "shell":
@@ -156,7 +201,7 @@ func (s *SSHAdopt) session(ch ssh.Channel, in <-chan *ssh.Request, peer string) 
 			buf, _ := io.ReadAll(io.LimitReader(ch, 64<<10))
 			for _, line := range strings.Split(string(buf), "\n") {
 				if strings.TrimSpace(line) != "" {
-					s.command(line, peer)
+					s.command(line, peer, guest)
 				}
 			}
 			ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
@@ -167,13 +212,25 @@ func (s *SSHAdopt) session(ch ssh.Channel, in <-chan *ssh.Request, peer string) 
 	}
 }
 
-func (s *SSHAdopt) command(cmd, peer string) {
+func (s *SSHAdopt) command(cmd, peer string, guest bool) {
 	if m := setAdoptRE.FindStringSubmatch(cmd); m != nil {
-		log.Printf("ssh-adopt: set-adopt url=%s key=<masked>", m[1])
+		// Every set-adopt ends the guests' window. A guest's own set-adopt
+		// counts only when the window was still open: A connection held
+		// open from before must not replace the adoption.
+		if open := s.Guests != nil && s.Guests.Claim(); guest && !open {
+			log.Printf("ssh-adopt: set-adopt from %s refused (the AP no longer takes adoptions from the LAN)", peer)
+			return
+		}
+		log.Printf("ssh-adopt: set-adopt url=%s key=<masked> from %s", m[1], peer)
 		s.Requests <- AdoptRequest{URL: m[1], Key: strings.ToLower(m[2]), Peer: peer}
 		return
 	}
 	if m := setInfRE.FindStringSubmatch(cmd); m != nil {
+		if guest {
+			// set-inform would make the guest the inform host for good
+			log.Printf("ssh-adopt: set-inform from %s refused (only set-adopt is taken from the LAN)", peer)
+			return
+		}
 		log.Printf("ssh-adopt: set-inform url=%s", m[1])
 		s.Requests <- AdoptRequest{URL: m[1], Peer: peer}
 		return

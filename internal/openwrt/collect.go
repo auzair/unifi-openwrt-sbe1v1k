@@ -163,13 +163,16 @@ for i in $(ubus call iwinfo devices | jsonfilter -e '@.devices[*]'); do
   case $i in uowscan*) continue;; esac
   p=$(cat /sys/class/net/$i/phy80211/name 2>/dev/null)
   info=$(ubus call iwinfo info "{\"device\":\"$i\"}")
-  echo "=== iface $i $p"; echo "$info"
-  freq=$(echo "$info" | jsonfilter -e '@.frequency' 2>/dev/null)
-  echo "=== freqpower $i"; [ -n "$freq" ] && iw phy $p info 2>/dev/null | grep -F "* $freq.0 MHz [" | head -1
+  echo "=== iface $i $p"; printf '%s\n' "$info"
   echo "=== assoc $i"; ubus call iwinfo assoclist "{\"device\":\"$i\"}"
   echo "=== hostapd $i"; ubus call hostapd.$i get_clients 2>/dev/null
   echo "=== txpw $i"; ubus call iwinfo txpowerlist "{\"device\":\"$i\"}"
-  echo "=== ant $i"; iw phy $p info | grep 'Available Antennas'
+  freq=$(printf '%s\n' "$info" | jsonfilter -e '@.frequency' 2>/dev/null)
+  echo "=== ant $i"
+  iw phy "$p" info | awk -v freq="$freq" -v iface="$i" '
+    /Available Antennas/ { print }
+    $1 == "*" && $2 == freq && $3 == "MHz" { line = $0 }
+    END { if (line != "") print "=== freqpower " iface "\n" line }'
   echo "=== survey $i"; iw dev $i survey dump | grep -A6 'in use'
   echo "=== stats $i"; for f in rx_bytes tx_bytes rx_packets tx_packets rx_errors tx_errors rx_dropped tx_dropped; do printf '%s=%s\n' $f $(cat /sys/class/net/$i/statistics/$f); done
 done
@@ -188,17 +191,20 @@ for e in $(ls /sys/class/net); do
   echo "=== linkmodes $e"; ethtool $e 2>/dev/null | sed -n '/Supported link modes:/,/Supported pause frame use:/p'
 done
 echo "=== fdb"; hexdump -v -e '6/1 "%02x" 1/1 " %u" 1/1 " %u" 1/4 " %u" 1/1 " %u" 3/1 "" "\n"' /sys/class/net/br-lan/brforward 2>/dev/null
-if command -v swconfig >/dev/null 2>&1; then
+sws=$(command -v swconfig >/dev/null 2>&1 && swconfig list 2>/dev/null | awk '/^Found: / {print $2}')
+if [ -n "$sws" ]; then
   echo "=== switchmeta"; jsonfilter -i /etc/board.json -e '@.switch' 2>/dev/null
-  for sw in $(swconfig list | awk '/^Found: / {print $2}'); do
+  for sw in $sws; do
     echo "=== swconfig $sw"
     swconfig dev "$sw" show 2>/dev/null | awk '/^[[:space:]]*(Port [0-9]+:|VLAN [0-9]+:|link:|pvid:|vid:|ports:|RxGoodByte[[:space:]]*:|TxByte[[:space:]]*:|arl_table:)/'
   done
   # The VLAN of a wired client: the bridge port (<cpu>.<vid>) it was learned on.
+  # br-lan's forwarding database is the "fdb" section above.
   for f in /sys/class/net/*/brforward; do
     [ -e "$f" ] || continue
     b=${f%/brforward}; b=${b##*/}
     echo "=== brif $b"; for i in /sys/class/net/$b/brif/*; do [ -e "$i/port_no" ] && printf '%s %s\n' "$(cat "$i/port_no")" "${i##*/}"; done
+    [ "$b" = br-lan ] && continue
     echo "=== brfdb $b"; hexdump -v -e '6/1 "%02x" 1/1 " %u" 1/1 " %u" 1/4 " %u" 1/1 " %u" 3/1 "" "\n"' "$f" 2>/dev/null
   done
 fi
@@ -365,19 +371,12 @@ func parseLinkModes(b []byte) (int, string) {
 
 // parseFrequencyPower reads the current frequency's regulatory maximum from
 // iw phy. This is the fallback when iwinfo's 6 GHz txpowerlist is only 255.
-func parseFrequencyPower(b []byte) int {
-	s := string(b)
-	end := strings.Index(s, " dBm)")
-	if end < 0 {
-		return 0
-	}
-	start := strings.LastIndex(s[:end], "(")
-	if start < 0 {
-		return 0
-	}
-	n := int(atoi(strings.SplitN(s[start+1:end], ".", 2)[0]))
-	if n > 0 && n <= 40 {
-		return n
+func parseFrequencyPower(b []byte, frequency int) int {
+	var mhz, dbm float64
+	var channel int
+	_, err := fmt.Sscanf(strings.TrimSpace(string(b)), "* %f MHz [%d] (%f dBm)", &mhz, &channel, &dbm)
+	if err == nil && mhz == float64(frequency) && dbm > 0 && dbm <= 40 {
+		return int(dbm)
 	}
 	return 0
 }
@@ -815,25 +814,24 @@ func parseRadio(iface, phy string, secs *secMap) (Radio, error) {
 		Results []struct{ Dbm int } `json:"results"`
 	}
 	if json.Unmarshal(secs.get("txpw "+iface), &tp) == nil && len(tp.Results) > 0 {
-		for _, power := range tp.Results {
-			// Some ath12k 6 GHz builds return only 255, a sentinel rather
-			// than a usable dBm limit. The current iwinfo power is still real.
-			if power.Dbm < 0 || power.Dbm > 40 {
+		// On some ath12k radios iwinfo lists only 255 on 6 GHz.
+		found := false
+		for _, p := range tp.Results {
+			if p.Dbm < 0 || p.Dbm > 40 {
 				continue
 			}
-			if r.TxMax == 0 || power.Dbm < r.TxMin {
-				r.TxMin = power.Dbm
+			if !found || p.Dbm < r.TxMin {
+				r.TxMin = p.Dbm
 			}
-			if power.Dbm > r.TxMax {
-				r.TxMax = power.Dbm
+			if !found || p.Dbm > r.TxMax {
+				r.TxMax = p.Dbm
 			}
+			found = true
 		}
-	}
-	if r.TxMax == 0 {
-		if maxPower := parseFrequencyPower(secs.get("freqpower " + iface)); maxPower > 0 {
-			r.TxMax = maxPower
-		} else if r.TxPower > 0 {
-			r.TxMax = r.TxPower
+		if !found && info.Frequency > 0 {
+			// iw phy lists the maximum per frequency. Leave the unknown
+			// minimum at zero and keep the current power from iwinfo.
+			r.TxMax = parseFrequencyPower(secs.get("freqpower "+iface), info.Frequency)
 		}
 	}
 	r.NSS = 1

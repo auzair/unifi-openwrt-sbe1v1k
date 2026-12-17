@@ -27,7 +27,7 @@ func TestLinkModes(t *testing.T) {
 }
 
 func TestFrequencyPower(t *testing.T) {
-	if got := parseFrequencyPower([]byte("\t* 6055.0 MHz [21] (30.0 dBm)\n")); got != 30 {
+	if got := parseFrequencyPower([]byte("\t* 6055.0 MHz [21] (30.0 dBm)\n"), 6055); got != 30 {
 		t.Fatalf("6 GHz frequency power = %d, want 30", got)
 	}
 }
@@ -367,4 +367,94 @@ func TestPortNumberingStableAcrossCableMove(t *testing.T) {
 	if got, want := iw.DownlinkPorts(), map[int]string{2: "lan2", 5: "wan"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("in-wall gateway on lan1 DownlinkPorts = %v, want %v", got, want)
 	}
+}
+
+func TestInWallRearUplinkWithoutWAN(t *testing.T) {
+	// In-wall switch AP without a wan jack (lan1..lan3, RearUplink=3) and
+	// without -uplink-port: The active uplink takes port 3, as before the
+	// fixed numbering, and port_table, lldp_table and DownlinkPorts agree, so
+	// controller overrides land on the jack shown in Port Manager.
+	inWallNoWan := func(gwPort int) *Snapshot {
+		return &Snapshot{
+			RearUplink: 3, MAC: "02:00:00:00:00:01", Gateway: "192.0.2.1",
+			ARP: map[string]string{"02:00:00:00:00:fe": "192.0.2.1"},
+			Ports: []Port{
+				{Name: "lan1", MAC: "02:00:00:00:00:01", Up: true, Speed: 1000, BridgePort: 1},
+				{Name: "lan2", MAC: "02:00:00:00:00:02", Up: true, Speed: 1000, BridgePort: 2},
+				{Name: "lan3", MAC: "02:00:00:00:00:03", Up: true, Speed: 1000, BridgePort: 3},
+			},
+			FDB: []FDBEntry{
+				{MAC: "02:00:00:00:00:fe", Port: gwPort, Age: 1},
+				{MAC: "02:00:00:00:00:22", Port: 2, Age: 5},
+			},
+			LLDP: []LLDPNeighbor{{Port: "lan2", ChassisID: "02:00:00:00:00:02", PortID: "eth0"}},
+		}
+	}
+	onLan1 := inWallNoWan(1)
+	if got, want := onLan1.DownlinkPorts(), map[int]string{1: "lan2", 2: "lan3"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("in-wall no-wan gateway on lan1 DownlinkPorts = %v, want %v", got, want)
+	}
+	f1 := onLan1.Fields(nil, InfoFromCfg("switch.status=enabled\nswitch.vlan.status=enabled\nswitch.port.1.pvid=40\n"), nil)
+	rows1, _ := f1["port_table"].([]map[string]any)
+	var got1 []any
+	for _, r := range rows1 {
+		got1 = append(got1, r["port_idx"], r["name"], r["ifname"], r["is_uplink"])
+	}
+	if want1 := []any{1, "Port 1", "lan2", false, 2, "Port 2", "lan3", false, 3, "PoE In + Data", "lan1", true}; !reflect.DeepEqual(got1, want1) {
+		t.Fatalf("in-wall no-wan gateway on lan1 port_table = %v, want %v", got1, want1)
+	}
+	if _, hasMAC := rows1[2]["mac_table"]; hasMAC {
+		t.Errorf("uplink port lan1 must not carry mac_table: %v", rows1[2])
+	}
+	if wantMAC := []map[string]any{{"mac": "02:00:00:00:00:22", "age": int64(5), "vlan": 40, "static": false}}; !reflect.DeepEqual(rows1[0]["mac_table"], wantMAC) {
+		t.Errorf("lan2 mac_table = %v, want %v", rows1[0]["mac_table"], wantMAC)
+	}
+	if lldp, _ := f1["lldp_table"].([]map[string]any); len(lldp) != 1 || lldp[0]["local_port_idx"] != 1 {
+		t.Errorf("in-wall no-wan lldp_table = %v, want local_port_idx 1 on lan2", lldp)
+	}
+
+	onLan3 := inWallNoWan(3)
+	if got, want := onLan3.DownlinkPorts(), map[int]string{1: "lan1", 2: "lan2"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("in-wall no-wan gateway on lan3 DownlinkPorts = %v, want %v", got, want)
+	}
+	rows3, _ := onLan3.Fields(nil, CfgInfo{}, nil)["port_table"].([]map[string]any)
+	var got3 []any
+	for _, r := range rows3 {
+		got3 = append(got3, r["port_idx"], r["name"], r["ifname"], r["is_uplink"])
+	}
+	if want3 := []any{1, "Port 1", "lan1", false, 2, "Port 2", "lan2", false, 3, "PoE In + Data", "lan3", true}; !reflect.DeepEqual(got3, want3) {
+		t.Fatalf("in-wall no-wan gateway on lan3 port_table = %v, want %v", got3, want3)
+	}
+
+	// An in-wall model on an AP with one port: It is the rear jack.
+	one := &Snapshot{
+		RearUplink: 5, MAC: "02:00:00:00:00:01", Gateway: "192.0.2.1",
+		ARP:   map[string]string{"02:00:00:00:00:fe": "192.0.2.1"},
+		Ports: []Port{{Name: "eth0", MAC: "02:00:00:00:00:01", Up: true, Speed: 1000, BridgePort: 1}},
+		FDB:   []FDBEntry{{MAC: "02:00:00:00:00:fe", Port: 1, Age: 1}},
+	}
+	oneRows, _ := one.Fields(nil, CfgInfo{}, nil)["port_table"].([]map[string]any)
+	if len(oneRows) != 1 || oneRows[0]["port_idx"] != 5 || oneRows[0]["name"] != "PoE In + Data" || oneRows[0]["is_uplink"] != true {
+		t.Fatalf("one-port in-wall port_table = %v, want port 5 PoE In + Data uplink", oneRows)
+	}
+	if dl := one.DownlinkPorts(); dl != nil {
+		t.Fatalf("one-port in-wall DownlinkPorts = %v, want nil", dl)
+	}
+
+	// Same no-wan in-wall AP with explicit -uplink-port lan1: lan1 anchors at
+	// RearUplink (3) identically in both port_table and DownlinkPorts.
+	forced := inWallNoWan(1)
+	forced.UplinkName = "lan1"
+	if got, want := forced.DownlinkPorts(), map[int]string{1: "lan2", 2: "lan3"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("in-wall no-wan forced lan1 DownlinkPorts = %v, want %v", got, want)
+	}
+	forcedRows, _ := forced.Fields(nil, CfgInfo{}, nil)["port_table"].([]map[string]any)
+	var gotForced []any
+	for _, r := range forcedRows {
+		gotForced = append(gotForced, r["port_idx"], r["name"], r["ifname"], r["is_uplink"])
+	}
+	if wantForced := []any{1, "Port 1", "lan2", false, 2, "Port 2", "lan3", false, 3, "PoE In + Data", "lan1", true}; !reflect.DeepEqual(gotForced, wantForced) {
+		t.Fatalf("in-wall no-wan forced lan1 port_table = %v, want %v", gotForced, wantForced)
+	}
+
 }
