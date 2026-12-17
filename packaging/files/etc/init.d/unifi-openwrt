@@ -71,8 +71,8 @@ start_service() {
     case "$ssh_port:$hw_caps" in *[!0-9:]*) echo 'Invalid adoption port or hardware capabilities' >&2; return 1;; esac
     [ -n "$ssh_port" ] && [ "$ssh_port" -ge 1 ] && [ "$ssh_port" -le 65535 ] && [ -n "$hw_caps" ] || return 1
     local option value flag
-    for option in profile_caps background_scan plan_verbose force_11k ft_verbose locate_beep; do
-        case "$option" in profile_caps|background_scan|locate_beep) value=1;; *) value=0;; esac
+    for option in profile_caps background_scan plan_verbose force_11k ft_verbose; do
+        case "$option" in profile_caps|background_scan) value=1;; *) value=0;; esac
         config_get value main "$option" "$value"
         case "$value" in 0|1) ;; *) echo "Invalid boolean $option" >&2; return 1;; esac
     done
@@ -99,14 +99,14 @@ start_service() {
     [ "$snmp_temperature" = 1 ] && procd_append_param command -snmp-temperature
     [ -z "$portal_listen" ] || procd_append_param command -portal-listen "$portal_listen"
     [ -z "$console" ] || procd_append_param command -console "$console"
-    for option in profile_caps background_scan plan_verbose force_11k ft_verbose locate_beep; do
-        case "$option" in profile_caps|background_scan|locate_beep) value=1;; *) value=0;; esac
+    for option in profile_caps background_scan plan_verbose force_11k ft_verbose; do
+        case "$option" in profile_caps|background_scan) value=1;; *) value=0;; esac
         config_get value main "$option" "$value"
         case "$value" in 0|1) ;; *) echo "Invalid boolean $option" >&2; return 1;; esac
         flag=$(echo "$option" | tr _ -)
         procd_append_param command "-$flag=$([ "$value" = 1 ] && echo true || echo false)"
     done
-    for option in led_idle led_mapping led_blackout led_locate; do
+    for option in led_mapping led_blackout led_locate; do
         config_get value main "$option" ''
         flag=$(echo "$option" | tr _ -)
         [ -z "$value" ] || procd_append_param command "-$flag" "$value"
@@ -121,9 +121,9 @@ start_service() {
 	procd_set_param stdout 1
 	procd_set_param stderr 1
 	procd_close_instance
-    if [ "$apply" = 1 ] && [ "$mesh_uplink" = 1 ] && [ -x /etc/unifi-openwrt/mesh.sh ]; then
+    if [ "$apply" = 1 ] && [ "$mesh_uplink" = 1 ] && [ -x /etc/unifi-openwrt/mesh-link.sh ]; then
         procd_open_instance mesh
-        procd_set_param command /etc/unifi-openwrt/mesh.sh
+        procd_set_param command /etc/unifi-openwrt/mesh-link.sh
         procd_set_param respawn 3600 5 0
         procd_close_instance
     fi

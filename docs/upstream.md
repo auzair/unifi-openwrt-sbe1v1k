@@ -6,7 +6,7 @@ The original SBE1V1K work used [antoniocosta/unifi-openwrt at 0134660](https://g
 
 Both maintained branches incorporate [upstream through 1b9c925](https://github.com/antoniocosta/unifi-openwrt/compare/0134660...1b9c925). Upstream merged the [Askey test report](https://github.com/antoniocosta/unifi-openwrt/pull/34), [adopted device statistics](https://github.com/antoniocosta/unifi-openwrt/pull/35) and [6 GHz power fix](https://github.com/antoniocosta/unifi-openwrt/pull/36). The earlier hardware results still refer to the builds listed in the README.
 
-The sync adds optional LAN discovery, IPv6 controller support, a smaller default Go heap target, legacy switch LLDP fixes and VLAN handling for user-filtered bridges. It keeps Askey port numbering, persistent rollback, the fork's package identity and the existing branch policies. Only develop can hand SNMP service control to UniFi, after management opt-in. Upstream's package version is independent of this fork.
+The sync adds optional LAN discovery, IPv6 controller support, a smaller default Go heap target and VLAN handling for user-filtered bridges. It keeps Askey port numbering, persistent rollback, the fork's package identity and the existing branch policies. Only develop can hand SNMP service control to UniFi, after management opt-in. Upstream's package version is independent of this fork.
 
 ## Reviewing the next update
 

@@ -12,7 +12,7 @@ sed -e 's|/sys/class/net/br-lan/address|./mac|g' \
 	-e 's|/usr/libexec/uow-rollback|./rollback|g' \
 	-e 's|/etc/rc.d/S17unifi-openwrt-recover|./recover|g' \
 	-e 's|/etc/unifi-openwrt/rollback/pending|./pending|g' \
-	-e 's|/etc/unifi-openwrt/mesh.sh|./mesh|g' \
+	-e 's|/etc/unifi-openwrt/mesh-link.sh|./mesh|g' \
 	-e 's|/etc/unifi-openwrt/snmpd.conf|./snmpd.conf|g' \
 	-e 's|/etc/init.d/snmpd|./stock-snmpd|g' \
 	-e 's|/usr/sbin/snmpd|./snmpd|g' \

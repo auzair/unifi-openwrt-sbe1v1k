@@ -560,45 +560,27 @@ func TestPlanReportsUnsupportedEthernetProfile(t *testing.T) {
 	}
 }
 
-func TestLegacyVLANPreflight(t *testing.T) {
+func TestRejectUnsupportedSwitchLayout(t *testing.T) {
 	cfg := Cfg{
 		"wireless.1.devname":      "wifi0ap0",
 		"wireless.1.ssid":         "test",
 		"bridge.2.devname":        "br0.77",
 		"bridge.2.port.1.devname": "wifi0ap0",
 	}
-	cur := UCI{"network.switch0": "switch", "network.d": "device", "network.d.name": "br-lan", "network.d.ports": "eth0.1"}
-	if r := Plan(cfg, cur, Features{}); r.Blocked == "" || len(r.Ops) != 0 {
-		t.Fatal("unconfirmed legacy trunk accepted")
-	}
-	f := Features{LegacyVLANPaths: map[string]string{"77": "eth0.77"}, LegacySwitch: "switch0", LegacyCPU: 0, LegacyUplink: 1}
-	if r := Plan(cfg, cur, f); r.Blocked == "" {
-		t.Fatal("live-only trunk accepted")
-	}
-	cur["network.v"] = "switch_vlan"
-	cur["network.v.device"] = "switch0"
-	cur["network.v.vlan"] = "2"
-	cur["network.v.vid"] = "77"
-	cur["network.v.ports"] = "0t 1t"
-	r := Plan(cfg, cur, f)
-	if r.Blocked != "" {
-		t.Fatal(r.Blocked)
-	}
-	found := false
-	for _, op := range r.Ops {
-		if op.Key == "network.uowvlan77.ports" {
-			found = len(op.List) == 1 && op.List[0] == "eth0.77"
-		}
-		if op.Key == "network.switch0" {
-			t.Fatal("existing switch changed")
+	cur := UCI{"network.d": "device", "network.d.name": "br-lan", "network.d.ports": "wan"}
+	for _, kind := range []string{"switch", "switch_vlan"} {
+		cur["network.s"] = kind
+		if r := Plan(cfg, cur, Features{}); r.Blocked == "" || len(r.Ops) != 0 {
+			t.Fatalf("unsafe plan for %s: %+v", kind, r)
 		}
 	}
-	if !found {
-		t.Fatal("did not use confirmed CPU VLAN device")
+	delete(cur, "network.s")
+	if r := Plan(cfg, cur, Features{}); r.Blocked != "" || len(r.Ops) == 0 {
+		t.Fatalf("native interface plan failed: %+v", r)
 	}
 	cfg["bridge.1.devname"] = "br0"
 	cfg["bridge.1.port.1.devname"] = "wifi0ap0"
-	if r := Plan(cfg, cur, f); r.Blocked == "" || len(r.Ops) != 0 {
+	if r := Plan(cfg, cur, Features{}); r.Blocked == "" || len(r.Ops) != 0 {
 		t.Fatal("conflicting tagged and untagged membership accepted")
 	}
 }
@@ -642,37 +624,6 @@ func TestLogicalWLANVLANResolution(t *testing.T) {
 	}
 	if _, err := ParseWLANVLANs([]byte(`[{"id":"3","ssid":"iot"}]`)); err == nil {
 		t.Fatal("missing VLAN silently defaulted")
-	}
-}
-
-func TestAdditiveLegacySwitchTrunk(t *testing.T) {
-	cur := UCI{"network.lan": "interface", "network.lan.device": "br-lan", "network.d": "device", "network.d.name": "br-lan", "network.d.type": "bridge", "network.d.ports": "eth9.1", "network.s": "switch", "network.s.name": "switch2", "network.s.enable_vlan": "1", "network.v": "switch_vlan", "network.v.device": "switch2", "network.v.vlan": "1", "network.v.ports": "3t 5 6"}
-	f := Features{LegacyAutoTrunk: true, LegacyVLANPaths: map[string]string{}, LegacySwitch: "switch2", LegacyCPU: 3, LegacyUplink: 5, LegacyCPUDevice: "eth9", LegacyNativeVLAN: 1, LegacyCapacity: 4, LegacySlots: map[int]int{1: 1}}
-	f.LegacyPorts = map[int]string{1: "5 6 3t"}
-	ops, planned, shadow, err := prepareLegacyTrunks([]string{"80", "90"}, cur, f)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(ops) != 10 || shadow["network.uowtrunk80.vlan"] != "2" || shadow["network.uowtrunk90.vlan"] != "3" || shadow["network.uowtrunk80.ports"] != "3t 5t" || planned.LegacyVLANPaths["80"] != "eth9.80" {
-		t.Fatalf("unexpected plan %v", ops)
-	}
-	if reason := validateVLANPaths([]string{"80", "90"}, shadow, planned); reason != "" {
-		t.Fatal(reason)
-	}
-	if len(f.LegacyVLANPaths) != 0 || cur["network.uowtrunk80"] != "" {
-		t.Fatal("input mutated")
-	}
-	if _, _, _, err := prepareLegacyTrunks([]string{"80", "90", "100"}, cur, f); err == nil {
-		t.Fatal("capacity overrun accepted")
-	}
-	f.LegacySlots[2] = 80
-	if _, _, _, err := prepareLegacyTrunks([]string{"80"}, cur, f); err == nil {
-		t.Fatal("live-only VLAN accepted")
-	}
-	delete(f.LegacySlots, 2)
-	cur["network.d.ports"] = "eth9.2"
-	if _, _, _, err := prepareLegacyTrunks([]string{"80"}, cur, f); err == nil {
-		t.Fatal("management mismatch accepted")
 	}
 }
 

@@ -57,16 +57,6 @@ func TestUCIBatchList(t *testing.T) {
 	}
 }
 
-func TestBeepWAV(t *testing.T) {
-	w := beepWAV()
-	if string(w[:4]) != "RIFF" || string(w[8:16]) != "WAVEfmt " || string(w[36:40]) != "data" {
-		t.Fatalf("bad header % x", w[:44])
-	}
-	if got := int(w[4]) | int(w[5])<<8 | int(w[6])<<16 | int(w[7])<<24; got != len(w)-8 {
-		t.Fatalf("RIFF size %d, file %d", got, len(w))
-	}
-}
-
 func TestApplyScriptRollback(t *testing.T) {
 	_, sc, err := applyScript([]translate.Op{{Key: "wireless.radio0.txpower", Value: "20"}}, 300*time.Second, "ID1")
 	if err != nil {
@@ -87,25 +77,13 @@ func TestApplyScriptRollback(t *testing.T) {
 	}
 }
 
-// With no scan interface, iw fails (ENODEV, exit 237); under set -e that
-// must not end the apply before the Wi-Fi reload.
-func TestApplyScriptNoScanIface(t *testing.T) {
+func TestWirelessReloadLeavesInterfacesAlone(t *testing.T) {
 	_, sc, err := applyScript([]translate.Op{{Key: "wireless.radio0.channel", Value: "36"}}, time.Minute, "ID3")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var line string
-	for _, l := range strings.Split(sc, "\n") {
-		if strings.Contains(l, "iw dev "+ScanIface+" del") && strings.Contains(l, "wifi reload") {
-			line = l
-		}
-	}
-	if line == "" {
-		t.Fatalf("no reload line in:\n%s", sc)
-	}
-	out, err := exec.Command("sh", "-c", "set -e; iw() { return 237; }; wifi() { echo reloaded; }; "+line).CombinedOutput()
-	if err != nil || strings.TrimSpace(string(out)) != "reloaded" {
-		t.Errorf("%q: %v %s", line, err, out)
+	if !strings.Contains(sc, "\nwifi reload\n") || strings.Contains(sc, "iw dev ") {
+		t.Fatalf("expected a plain Wi-Fi reload:\n%s", sc)
 	}
 }
 
@@ -160,7 +138,7 @@ func TestApplyScriptNetworkReloadsWifiAfterNetifd(t *testing.T) {
 	rbNet := scNet[strings.Index(scNet, "<<'RB'\n")+7 : strings.Index(scNet, "\nRB\n")]
 	mainNet := scNet[strings.Index(scNet, "\nRB\n"):]
 	wantMain := `(trap "" HUP; set +e; sleep 1; /etc/init.d/network reload; sleep 3; ` + wifiReload + `) </dev/null >/dev/null 2>&1 &`
-	wantRB := `(trap "" HUP; set +e; sleep 1; /etc/init.d/network reload; sleep 3; iw dev ` + ScanIface + ` del 2>/dev/null || true; wifi) </dev/null >/dev/null 2>&1 &`
+	wantRB := `(trap "" HUP; set +e; sleep 1; /etc/init.d/network reload; sleep 3; wifi) </dev/null >/dev/null 2>&1 &`
 	if !strings.Contains(mainNet, wantMain) {
 		t.Fatalf("network-only apply script missing post-network wifi reload:\n%s", mainNet)
 	}
@@ -234,7 +212,7 @@ func TestLiveApplyScript(t *testing.T) {
 		t.Errorf("live script is not the normal one with the reload swapped:\n%s", live)
 	}
 	rb := live[strings.Index(live, "<<'RB'"):strings.Index(live, "\nRB\n")]
-	if !strings.Contains(rb, "/usr/libexec/uow-rollback restore ID4") || !strings.Contains(rb, "|| true; wifi\n") {
+	if !strings.Contains(rb, "/usr/libexec/uow-rollback restore ID4; then\nwifi\n") {
 		t.Errorf("rollback no longer restores and reloads:\n%s", rb)
 	}
 	for _, s := range []string{live, rb[len("<<'RB'\n"):]} {

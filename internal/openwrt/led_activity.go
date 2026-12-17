@@ -33,7 +33,6 @@ type activityState struct {
 }
 
 var safeLEDName = regexp.MustCompile(`^[A-Za-z0-9_.:+-]+$`)
-var switchLED = regexp.MustCompile(`^switch[0-9]+$`)
 var phyLED = regexp.MustCompile(`^phy[0-9]+(rx|tx|assoc|radio|tpt)$`)
 
 func NewLEDActivity(stateDir string) (*LEDActivity, error) {
@@ -85,9 +84,6 @@ func triggerSettings(trigger string) ([]string, bool) {
 		return []string{"port_state"}, true
 	case "gpio":
 		return []string{"gpio", "inverted"}, true
-	}
-	if switchLED.MatchString(trigger) {
-		return []string{"port_mask", "speed_mask", "mode"}, true
 	}
 	return nil, phyLED.MatchString(trigger)
 }

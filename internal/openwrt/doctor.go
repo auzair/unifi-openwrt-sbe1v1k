@@ -10,7 +10,7 @@ import (
 // doctorScript deliberately reads only capabilities, not configuration
 // values such as WLAN passwords, SNMP communities or adoption keys.
 const doctorScript = `
-for c in swconfig bridge iw iwinfo ubus hostapd_cli lldpctl snmpd usteer tc nft ethtool jsonfilter; do
+for c in bridge iw iwinfo ubus hostapd_cli lldpctl snmpd usteer tc nft ethtool jsonfilter; do
   if command -v "$c" >/dev/null 2>&1; then echo "$c=yes"; else echo "$c=no"; fi
 done
 if command -v apk >/dev/null 2>&1; then
@@ -111,9 +111,6 @@ func doctorReport(s *Snapshot, raw, hostapd string) string {
 	}
 	if !caps["11k"] || !caps["11v"] {
 		fmt.Fprintln(&b, "Note: full wpad may be needed for roaming features.")
-	}
-	if strings.Contains(raw, "swconfig=yes") {
-		fmt.Fprintln(&b, "Note: legacy switch detected; do not assume physical jacks are Linux netdevs.")
 	}
 	for _, dep := range []struct{ key, note string }{
 		{"lldpctl", "Optional: install lldpd for upstream neighbor discovery."},

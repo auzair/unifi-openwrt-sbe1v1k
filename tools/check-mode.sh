@@ -19,6 +19,7 @@ reject() {
 
 "$binary" -models -ap local -telemetry-only -ft-relay=false >/dev/null
 "$binary" -models -ap local -telemetry-only -wlan-ids 'Example=2,Example Guest=3' >/dev/null
+reject 'unexpected positional argument' unknown-subcommand
 reject 'bad -wlan-ids mapping' -ap local -telemetry-only -wlan-ids 'Example=0'
 accept() { "$binary" -models -ap local "$@" >/dev/null; }
 accept

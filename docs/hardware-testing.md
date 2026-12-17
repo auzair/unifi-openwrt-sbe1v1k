@@ -2,9 +2,9 @@
 
 # Testing on OpenWrt hardware
 
-Use the [feature table](../README.md#what-works) to choose a test. Record the board revision, switch backend, radio driver, OpenWrt version, daemon and LuCI builds, adopted model, UniFi Network version and console alongside the result. Add observed results to the existing [device row](../README.md#tested-devices). Include the stage reached if the run stopped during preview or association.
+Use the [feature table](../README.md#integrated-fork-improvements) to choose a test. Record the board revision, switch backend, radio driver, OpenWrt version, daemon and LuCI builds, adopted model, UniFi Network version and console alongside the result. Add observed results to the existing [device row](../README.md#tested-hardware). Include the stage reached if the run stopped during preview or association.
 
-For r9 and newer, use `tools/update-evaluate.sh /tmp/package.apk SHA256`
+For APK upgrades, use `tools/update-evaluate.sh /tmp/package.apk SHA256`
 on the AP after copying the script and the package over. It stops the daemon,
 disables provisioning, verifies the package checksum and reports bounded,
 non-secret diagnostics. Invoke with no arguments for evaluation only.
@@ -19,11 +19,13 @@ For an APK installation, choose the build for the device architecture. Copy the 
 sh /tmp/update-evaluate.sh "$APK" "$SHA256"
 ```
 
-Keep the script's private backup securely off-device. On an already installed device, `sh /tmp/update-evaluate.sh` alone collects a baseline. Confirm a fresh successful inform with `uow -status`. On an opkg installation use the [installation instructions](../README.md#setup-point-it-at-your-ap-pick-a-model-click-adopt) for that release.
+Keep the script's private backup securely off-device. On an already installed device, `sh /tmp/update-evaluate.sh` alone collects a baseline. Confirm a fresh successful inform with `uow -status`.
 
 Verify country matches the installation location before enabling wireless provisioning. Check adoption, management IP, route, overlay and all existing clients. Keep `apply=0` throughout the monitoring tests.
 
 ## Controller and monitoring tests
+
+Run LED and Locate tests separately on an isolated `develop` AP with management and apply explicitly enabled. In telemetry mode, confirm that controller commands leave the LEDs unchanged.
 
 | Test | Expected outcome |
 |---|---|
@@ -44,12 +46,12 @@ uci commit unifi-openwrt
 logread -f
 # separate session
 for l in /sys/class/leds/*; do echo "=== ${l##*/} ==="; cat "$l/trigger" "$l/brightness"; done
-swconfig dev switch0 show # legacy switches only
-swconfig dev switch0 get arl_table # where supported
+ip link show
+bridge vlan show
 lldpctl -f json0
 ```
 
-Disable inform tracing after the test. On DSA devices use `ip link show`, `bridge link` and `bridge vlan show` if available. Do not assume port names or switch indices are identical across boards.
+Disable inform tracing after the test. Compare the bridge members with the physical jack labels.
 
 ## SNMP (optional independent feature)
 
@@ -80,33 +82,25 @@ uow -validate /etc/unifi-openwrt/state/system_cfg.txt
 echo "exit=$?"
 ```
 
-Exit zero means the VLAN preflight passed, not that every controller feature is supported. A nonzero exit is a stop condition. For legacy swconfig tagged WLANs, the uplink must be unambiguous. By default each VLAN must already have both CPU and uplink tagged in live and committed switch configuration. Explicit logical WLAN mappings may be added with `wlan_vlan_map` (see internals). `legacy_auto_trunk=1` permits additive entries when all topology and capacity checks pass. Verify the upstream switch allows these tags and the native VLAN remains the management LAN. Review the printed trunk and WLAN network operations with `apply=0`; never enable provisioning when validation fails.
+Stop if validation fails. Review the proposed WLAN network operations with `apply=0`. Resolve ambiguous memberships with `wlan_vlan_map` and verify that the upstream switch allows the required tags while preserving the native management VLAN.
 
 On an isolated test site only, assign a single untagged test SSID to this AP, with correct country and known supported encryption. Re-run preflight. With local recovery access and backup, enable `apply=1` only after review. Confirm association, DHCP, gateway reachability, DNS, authentication, existing wired clients and inform health. Exercise separate changes to SSID, channel, width and security, one at a time; verify actual association and no management loss. For a tagged test SSID, have an administrator establish a dedicated test trunk and DHCP network beforehand, then rerun the preflight. Verify the client is in the intended VLAN, cannot reach disallowed networks, and cannot obtain a lease from the native LAN. Remove the test SSID and verify only managed VLAN interfaces are removed. Check reboot persistence.
 
 ## Ethernet port profiles
 
-Choose the test for the actual switching hardware.
-
-| Hardware | What to exercise | Evidence to record |
-|---|---|---|
-| Legacy swconfig | Identify CPU, management uplink and downlink jacks from board metadata and live link changes. Preview a native VLAN change on one downlink and a tagged VLAN on that same jack. | After apply, read the live PVID and VLAN membership. With Wi-Fi disconnected, renew the wired lease. Verify the native subnet, then use a tagged client for the allowed VLAN and check an excluded VLAN. Check management and an untouched jack. |
-| DSA | Identify user ports and the uplink using netdev and bridge membership. Test a tagged WLAN against a known upstream trunk. | Record an anonymized WLAN label, band, bridge membership, client lease and DNS result. Track DSA Ethernet profile programming in [upstream PR #25](https://github.com/antoniocosta/unifi-openwrt/pull/25). |
-| Single Ethernet port | Use the sole jack as the uplink and exercise native and tagged WLANs with a wireless client. | Record association to the test AP, lease, gateway and DNS for each network. Mark downlink jack tests inapplicable. |
-
-On all three, confirm the management path survives reprovisioning and reboot. Test removal of a legacy profile against the original port membership. For a tagged WLAN, a successful association and a DHCP lease from the intended subnet establish different things. Verify both on the same client. For guest isolation use a known disallowed destination and a permitted control destination.
+Use an isolated SBE1V1K on `develop` with wired recovery access. Confirm that `wan` stays on port 1 and `lan1` through `lan3` stay on ports 2 through 4. Test one downlink at a time. Compare the native VLAN, tagged membership and link status against `bridge vlan show` and the controller report. Verify the test client receives the expected lease and can reach allowed destinations. Check that disallowed destinations stay isolated. Restore the original profile and verify management connectivity after reprovisioning and reboot.
 
 ## Mesh roles
 
 | Role under test | Setup | Passing result |
 |---|---|---|
-| Mesh Connect | Keep a known working parent wired. Enable site meshing and Mesh Connect for the OpenWrt child. Remove its wired uplink. | It joins the intended parent, stays reachable from the controller and passes native LAN traffic from a client. Reconnecting the cable restores wired operation. Record the radio driver and channel. |
+| Mesh Connect | Keep a known working parent wired. Enable site meshing and Mesh Connect for the OpenWrt child. Disconnect every wired bridge member on the child for at least 20 seconds. | It joins the intended parent, stays reachable from the controller and passes native LAN traffic from a client. Reconnecting the cable restores wired operation. Record the radio driver and channel. |
 | Mesh Parent | Keep the OpenWrt parent wired. Enable site meshing and Mesh Parent, check for the controller downlink, then review and apply the plan. Use a genuine UniFi child with Mesh Connect enabled and disconnect the child's cable. | The child appears on the downlink, obtains management connectivity and informs through it. A client behind the child gets native LAN DHCP and passes traffic. Check that the controller names the intended parent and that service recovers when the child is recabled. |
 
-Record association, data forwarding and controller topology individually. The BE800 and E4200 v2 [device reports](../README.md#tested-devices) illustrate why mesh results include the driver and whether another WLAN shared the uplink radio. Record skipped runs and their reason, including a provisioning memory guard, without weakening the guard. Use the [link counter procedure](check-link.md) for traffic reporting.
+Record association, data forwarding and controller topology individually. Record the driver and whether another WLAN shared the uplink radio. Record skipped runs and their reason, including a provisioning memory guard, without weakening the guard. Use the [link counter procedure](check-link.md) for traffic reporting.
 
 ## Recovery and CI
 
 If behavior regresses, stop provisioning via local wired access, set `apply=0`, restart the service and reinstall the previous known-good APK (using `apk add --allow-untrusted --force-old-apk` if needed). Restore the backup only if required and with local recovery access. Verify adoption and management before resuming.
 
-On a development machine: `gofmt -l .`, `go vet ./...`, `go test ./...`, `go test ./... -race` (supported native architecture). The test environment must permit Unix-domain sockets; do not treat skipped tests as a full pass. Run multi-architecture builds and repeat hardware checks on legacy swconfig, DSA, and a single-port AP before upstream submission.
+Run `sh tools/check.sh` on Linux and `node tools/test-luci.js`. Run `go test -race ./...` on a supported native architecture. Record any skipped checks and distinguish offline results from tests on the AP.

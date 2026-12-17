@@ -50,23 +50,6 @@ func (sc *scanner) start(ap *openwrt.Client, force, spectrum bool) {
 			sc.mu.Unlock()
 			sc.syncRRM(ap)
 		}()
-		// a spare radio scans without touching the client radios
-		if ap.EnsureScanIface() {
-			t0 := time.Now()
-			bss, sv, err := ap.ScanSpare()
-			if err == nil && len(bss) > 0 {
-				res := openwrt.SplitBands(bss, sv, time.Now())
-				sc.mu.Lock()
-				for band, r := range res {
-					sc.results[band] = openwrt.KeepSeen(sc.results[band], r, time.Hour)
-				}
-				sc.mu.Unlock()
-				log.Printf("scan (spare radio %s): %d networks, %d + %d spectrum rows in %s", openwrt.ScanIface, len(bss),
-					len(res["ng"].Spectrum), len(res["na"].Spectrum), time.Since(t0).Round(100*time.Millisecond))
-				return
-			}
-			log.Printf("scan on the spare radio failed (%v, %d networks): using the AP radios", err, len(bss))
-		}
 		s, err := ap.Collect()
 		if err != nil {
 			log.Printf("scan: reading the AP: %v", err)

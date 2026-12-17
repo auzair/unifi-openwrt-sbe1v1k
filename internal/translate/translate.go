@@ -86,14 +86,7 @@ func mask(v string, secret bool) string {
 }
 
 // Result is the plan plus what was deliberately not translated.
-type SwitchVerification struct {
-	Name  string
-	Slots map[int]string
-	PVID  map[int]int
-}
-
 type Result struct {
-	SwitchCheck         *SwitchVerification
 	Blocked             string // unsafe or ambiguous controller configuration; no ops
 	PortProfilesPending bool   // controller requested Ethernet settings this planner cannot apply
 	Ops                 []Op
@@ -128,23 +121,13 @@ func Handled(section string) bool { return handled[section] }
 
 // Features is what the AP's software supports (see openwrt.Client.Features).
 type Features struct {
-	WLANVLANs                        []WLANVLAN
-	LegacyVLANPaths                  map[string]string // confirmed tagged CPU/uplink paths on a legacy switch
-	LegacySwitch                     string
-	LegacyCPU, LegacyUplink          int
-	LegacyCPUDevice                  string
-	LegacyNativeVLAN, LegacyCapacity int
-	LegacySlots                      map[int]int
-	LegacyPorts                      map[int]string
-	LegacyDownlinks                  map[int]int
-	MeshDownlink                     bool
-	LegacyProfiles                   bool
-	LegacyAutoTrunk                  bool
-	APAddr                           string // address the daemon reaches the AP on (static IPs must keep it)
-	UplinkPort                       string // explicit uplink port (-uplink-port) for tagged VLAN bridges; empty = first br-lan port
-	K, V, R                          bool
-	SwitchUplink                     string
-	SwitchPorts                      map[int]string
+	WLANVLANs    []WLANVLAN
+	MeshDownlink bool
+	APAddr       string // address the daemon reaches the AP on (static IPs must keep it)
+	UplinkPort   string // explicit uplink port (-uplink-port) for tagged VLAN bridges; empty = first br-lan port
+	K, V, R      bool
+	SwitchUplink string
+	SwitchPorts  map[int]string
 	// Force11k: 802.11k on for every WLAN, whatever the controller sends
 	// (-force-11k). The controller's WLAN field rrm_enabled has no switch
 	// in its UI, so system_cfg says 11k.status=disabled unless it was set
@@ -183,46 +166,19 @@ type Features struct {
 // the AP cannot honour are clamped (left off) and noted.
 func Plan(cfg Cfg, cur UCI, f Features) Result {
 	r := Result{PortProfilesPending: hasPortProfiles(cfg)}
-	vlanNet, vlanIDs, err := resolveWLANVLANs(cfg, f.WLANVLANs)
+	vlanNet, _, err := resolveWLANVLANs(cfg, f.WLANVLANs)
 	reason := ""
-	var trunkOps []Op
 	if err != nil {
 		reason = err.Error()
 	} else {
-		var shadow UCI
-		trunkIDs := vlanIDs
-		var memberships map[string]map[int]string
-		if f.LegacyProfiles && (r.PortProfilesPending || hasLegacyProfileState(cur)) {
-			memberships, trunkIDs, err = legacyMemberships(cfg, f, vlanIDs)
-		}
-		if err == nil {
-			trunkOps, f, shadow, err = prepareLegacyTrunks(trunkIDs, cur, f)
-		}
-		if err == nil && memberships != nil {
-			trunkOps, err = legacyPortOps(memberships, f, cur, shadow, trunkOps)
-			r.PortProfilesPending = err != nil
-			if err == nil && len(trunkOps) > 0 {
-				check := SwitchVerification{Name: f.LegacySwitch, Slots: map[int]string{}, PVID: map[int]int{}}
-				for _, op := range trunkOps {
-					if section, ok := strings.CutSuffix(op.Key, ".ports"); ok {
-						slot, _ := strconv.Atoi(shadow[section+".vlan"])
-						check.Slots[slot] = canonicalSwitchPorts(op.Value)
-					}
-				}
-				for vid, ports := range memberships {
-					for p, mode := range ports {
-						if mode == "untagged" {
-							check.PVID[p], _ = strconv.Atoi(vid)
-						}
-					}
-				}
-				r.SwitchCheck = &check
+		// This planner only handles Linux network devices. Refuse unsupported
+		// switch layouts before generating any partial configuration.
+		for k, v := range cur {
+			section, network := strings.CutPrefix(k, "network.")
+			if network && !strings.Contains(section, ".") && (v == "switch" || v == "switch_vlan") {
+				reason = "unsupported hardware switch configuration"
+				break
 			}
-		}
-		if err != nil {
-			reason = err.Error()
-		} else {
-			reason = validateVLANPaths(vlanIDs, shadow, f)
 		}
 	}
 	if reason != "" {
@@ -230,7 +186,6 @@ func Plan(cfg Cfg, cur UCI, f Features) Result {
 		r.Notes = append(r.Notes, reason)
 		return r
 	}
-	r.Ops = append(r.Ops, trunkOps...)
 	radios := apRadios(cur) // band -> uci radio section
 	phyBand := map[string]string{}
 

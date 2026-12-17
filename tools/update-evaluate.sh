@@ -73,7 +73,7 @@ df -k /overlay /tmp
 du -k /usr/bin/uow
 du -sk /etc/unifi-openwrt/state /etc/unifi-openwrt/state/system_cfg.history 2>/dev/null || true
 printf '\n=== Settings (non-secret) ===\n'
-for key in enabled apply apply_snmp legacy_auto_trunk legacy_port_profiles history_keep plan_verbose background_scan scan_min_memory_mib inform_trace led_locate; do
+for key in enabled apply apply_snmp history_keep plan_verbose background_scan scan_min_memory_mib inform_trace led_locate; do
 	printf '%s=%s\n' "$key" "$(uci -q get unifi-openwrt.main.$key || echo default)"
 done
 printf '\n=== Runtime ===\n'
@@ -104,13 +104,6 @@ if [ -s /etc/unifi-openwrt/state/system_cfg.txt ]; then
 		}' /etc/unifi-openwrt/state/system_cfg.txt
 else
 	echo 'No controller configuration received'
-fi
-printf '\n=== Hardware VLAN table (no MAC inventory) ===\n'
-if command -v swconfig >/dev/null 2>&1; then
-	for sw in $(swconfig list | awk '/^Found: / {print $2}'); do
-		echo "$sw"
-		swconfig dev "$sw" show | awk '/^[[:space:]]*VLAN [0-9]+:|^[[:space:]]*vid:|^[[:space:]]*ports:|^[[:space:]]*link:/'
-	done
 fi
 printf '\n=== Local VLAN bridge and interface counts ===\n'
 ip link show | awk '/^[0-9]+: br-uow[0-9]+:/ {print $2}'

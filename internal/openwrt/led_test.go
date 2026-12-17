@@ -3,11 +3,9 @@
 package openwrt
 
 import (
-	"math"
 	"os/exec"
 	"strings"
 	"testing"
-	"time"
 )
 
 const onhubLEDs = `blue:status-0 255
@@ -85,24 +83,5 @@ func TestExplicitLEDMapping(t *testing.T) {
 	}
 	if got, _ := selectLEDs(all, ""); len(got) != 1 || got[0].Name != "green:system" {
 		t.Fatalf("default changed: %+v", got)
-	}
-}
-
-func TestRainbow(t *testing.T) {
-	leds := parseLEDs("red:status-0 255\ngreen:status-0 255\nblue:status-0 255\nred:status-1 255\ngreen:status-1 255\nblue:status-1 255\nath10k-phy0 1")
-	if g := rgbGroups(leds); len(g) != 2 || g[0].name != "status-0" {
-		t.Fatalf("groups %+v", g)
-	}
-	// starts blue, fully rainbow after the fade
-	r, g, b := rainbowFrame(1, 2, 0, 20*time.Second, 3*time.Second)
-	if r != 0 || g != 0 || b != 1 {
-		t.Fatalf("t=0: %v %v %v", r, g, b)
-	}
-	r, g, b = rainbowFrame(0, 2, 3*time.Second, 30*time.Second, 3*time.Second)
-	if hi, lo := math.Max(math.Max(r, g), b), math.Min(math.Min(r, g), b); hi < 0.99 || lo > 0.01 {
-		t.Fatalf("not saturated: %v %v %v", r, g, b)
-	}
-	if r, g, b := hueRGB(0); r != 1 || g != 0 || b != 0 {
-		t.Fatal("red")
 	}
 }

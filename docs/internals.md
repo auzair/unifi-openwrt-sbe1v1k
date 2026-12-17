@@ -11,8 +11,8 @@ interval. Status contains no raw controller configuration or credentials.
 Reports, LLDP and VLAN planning share the same port numbers. The Askey
 service anchors port 1 to `wan`. An in-wall profile without a fixed WAN jack
 or explicit uplink assigns its rear port number to the active uplink.
-Legacy switch jacks use the swconfig planner, while Linux network devices use the
-bridge-VLAN planner. These paths share logical WLAN identity resolution.
+The VLAN planner works with Linux network devices and blocks provisioning
+on unsupported hardware switch configurations.
 The optional management collector retains idle enabled radios; telemetry hides
 empty radios and both modes omit radios explicitly disabled in OpenWrt.
 
@@ -385,8 +385,7 @@ then `info`, `assoclist`, `txpowerlist` and hostapd's `get_clients` per
 interface, `iw survey dump`, antenna masks, `/sys/class/net/*/statistics`,
 `/proc/net/arp`, `/proc/stat`.
 One reading takes about 0.2 s on a dual-core ARM AP. Interfaces are
-discovered each time (phy numbers can change after a reboot); the daemon's
-own scan interface `uowscan*` is skipped.
+discovered on each reading because PHY numbers can change after a reboot.
 
 ### Radios: `radio_table`
 
@@ -464,35 +463,6 @@ radios and a switch's CPU port (a DSA conduit, which has a `dsa` directory in
 sysfs). Virtual ones (`miireg` on the Linksys MX4300, tunnels, VLAN devices)
 have no `device` link and are left out. An `eth0` that is a jack of its own,
 as on an AP without a switch, is a port.
-
-On legacy swconfig boards the collector reads the switch port roles and
-physical indexes from `/etc/board.json` and the live link and MIB data from
-`swconfig`. Only external LAN/WAN jacks are reported; CPU/internal ports
-are hidden. If board metadata or live port readings are incomplete, the
-original Linux interface collection remains in use. The hardware ARL
-table supplies learned addresses and can identify the gateway's jack.
-Wired addresses are reported only with a known uplink. The ARL does not
-reliably supply VLAN or age: On a jack with a single untagged VLAN every
-address gets that VLAN. On a trunk an address gets the VLAN of the Linux
-bridge port (`<cpu>.<vid>`) it was learned on, read from the bridges'
-forwarding databases, and only if the jack is a member of that VLAN. A
-trunk address no bridge has learned is left out rather than given a guessed
-VLAN.
-LLDP on the shared CPU interface can be matched to a jack when the
-neighbour chassis MAC is learned unambiguously there. This is read-only
-monitoring. For tagged WLAN provisioning on legacy switches, the planner
-uses only VLANs already tagged on both the identified gateway uplink and
-the sole CPU port. It uses the CPU device's single-tagged VLAN interface
-instead of nesting VLANs on the management interface. Missing or
-ambiguous VLAN memberships block provisioning by default. An opt-in
-`legacy_auto_trunk=1` permits *additive* switch entries when board metadata,
-gateway ARL, native management bridge, live/persistent VLAN table and
-reported VID capacity agree. The planner allocates free slots (not necessarily
-equal to VID) and tags only the CPU and confirmed uplink. In auto-trunk-only mode, existing VLAN
-entries, PVIDs and physical access ports are preserved. Explicit legacy port profiles can separately change downlink memberships and native PVIDs. See the [port-profile tests](hardware-testing.md#ethernet-port-profiles). The new trunk
-must be observed after reload before confirming the rollback timer.
-Automatic removal of hardware trunk entries is deliberately not implemented.
-An administrator must confirm upstream VLAN allowance first.
 
 WLAN bridge membership is resolved per logical controller WLAN ID across
 radios (and per row when no ID is available). If reported candidates still
@@ -777,8 +747,7 @@ Code: `internal/openwrt/led.go` (states and renderer), `internal/openwrt/actions
 
 - On/off: The device's `led_override` (`default`, `on`, `off`) combined with
   the site's LED setting arrives as `mgmt_cfg` `led_enabled=true|false`.
-- Locate: `cmd set-locate` / `unset-locate`. With a speaker and `alsa-utils`
-  the daemon also beeps (UCI `locate_beep`).
+- Locate flashes the selected LEDs until the controller sends `unset-locate`.
 - Colour and brightness: Only via system_cfg `ledbar.*`
   (`status`, `persistent`, `brightness` 0-255, `color.1.{r,g,b}`), and only to
   devices that report `hw_caps` bit 2 (LED bar colour) or 16384 (PWM
@@ -824,9 +793,6 @@ controller's LED setting remains off. The two overrides share one
 same-boot snapshot; unknown triggers and failed hardware writes are
 reported, not silently assumed to work. This applies to local sysfs LEDs,
 not unmanaged hardware-controlled lights or remote APs.
-
-UCI `led_idle 'rainbow'` replaces steady blue with a slow colour cycle on RGB
-LED rings. Empty (the default) behaves like the UniFi model.
 
 ## Resource and upgrade safeguards
 
@@ -878,10 +844,11 @@ whose `aaa.N` holds WPA2-PSK/CCMP and the mesh passphrase. With local `mesh_down
 ### The watcher
 
 The daemon writes `/etc/unifi-openwrt/mesh.conf` (mode 600: SSID,
-passphrase, 5 GHz radio, accepted parents) and `mesh.sh`; procd runs
-`mesh.sh` as its own instance, so it keeps working if the daemon stops.
+passphrase, 5 GHz radio, accepted parents) and `mesh-link.sh`. The service runs
+`mesh-link.sh` as its own instance, so it keeps working if the daemon stops.
 
-- Every second: Wired = any non-Wi-Fi `br-lan` member with carrier.
+- Every second the watcher checks for carrier on any wired `br-lan` member.
+  Even a wired client or an isolated switch counts as a link.
 - Wired: Drop the wireless uplink (link down first, then delete
   `wireless.unifi_mesh`, `wifi reload`).
 - 20 s without a cable: Add `wireless.unifi_mesh` (mode `sta`, `wds 1`,
@@ -1017,8 +984,7 @@ port list.
 - VLAN on a secondary cable port (`eth1.<vid>`).
 - Per-client VLANs from RADIUS.
 - Tagged VLAN 1 on downlink ports (kept untagged on `br-lan` with a note).
-- Older OpenWrt releases that use legacy `network.lan.ifname='br-lan'` or
-  `swconfig` instead of DSA `bridge-vlan` (skipped with a note).
+- Older OpenWrt releases that use `network.lan.ifname='br-lan'`.
 - Older UniFi Network controller versions that do not emit the
   `switch.vlan.*` / `switch.port.*` `system_cfg` keys verified on Network
   11.0.99.
@@ -1121,12 +1087,7 @@ drops BSS entries after about 30 s).
 - `cmd scan` / `spectrum-scan` from the controller scan every radio.
 - A background scan every 15 minutes runs only on radios with no clients and
   no mesh uplink: Going off-channel, even briefly, makes clients leave.
-- A **spare radio** (a phy with no interfaces in UCI) is used first: The
-  daemon adds a listen-only interface `uowscan0` there, with no UCI change
-  and no Wi-Fi reload, and the collector hides it from the controller.
-  Every Wi-Fi reload of an apply deletes it first: The radio may be about
-  to get an AP interface, and the daemon adds it again on a radio that is
-  still free.
+- The scanner uses existing AP interfaces and leaves disabled radios alone.
 - An RF scan on a radio with clients disconnects them, as on a real UAP.
 
 ath10k limits seen: A full-band scan from an AP-mode 5 GHz interface may only
