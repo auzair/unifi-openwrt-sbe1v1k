@@ -51,10 +51,33 @@ echo wrong > "$fixture/tmp/sysinfo/board_name"
 refuse "$fixture/test.config" 'Expected an Askey'
 echo askey,sbe1v1k > "$fixture/tmp/sysinfo/board_name"
 refuse "$example" 'Expected enabled=1'
+
+# Exercise both installer paths against a simulated legacy SSH installation.
+legacy=$fixture/usr/bin/unifi-wrt
+init=$fixture/etc/init.d/unifi-openwrt
+conf=$fixture/etc/config/unifi-openwrt
+mkdir "$fixture/state"
+echo '{"adopted":true}' > "$fixture/state/state.json"
+echo legacy > "$legacy"
+chmod 755 "$legacy"
+echo legacy-service > "$init"
+sed "s|/etc/unifi-openwrt/state|$fixture/state|" "$fixture/test.config" > "$conf"
+sha256sum "$legacy" "$init" "$conf" "$fixture/state/state.json" > "$fixture/original"
+refuse "$fixture/test.config" 'Legacy unifi-wrt installation'
+refuse --binary-only 'Legacy unifi-wrt installation'
+sha256sum -c "$fixture/original" > /dev/null
+test ! -e "$fixture/actions"
+test ! -e "$fixture/usr/bin/uow"
+mv "$init" "$fixture/old-service"
+mv "$conf" "$fixture/test.config"
+# A remaining legacy executable alone must still block setup.
+refuse "$fixture/test.config" 'Legacy unifi-wrt installation'
+mv "$legacy" "$fixture/old-agent"
 test ! -e "$fixture/usr/bin/uow"
 install_agent "$fixture/test.config" || { cat "$fixture/log" >&2; exit 1; }
 refuse "$fixture/test.config" 'Existing service found'
-conf=$fixture/etc/config/unifi-openwrt
+cmp "$fixture/test.config" "$conf"
+echo '{"adopted":true}' | cmp - "$fixture/state/state.json"
 echo '# Local change' >> "$conf"
 cp "$conf" "$fixture/before"
 install_agent --binary-only || { cat "$fixture/log" >&2; exit 1; }
