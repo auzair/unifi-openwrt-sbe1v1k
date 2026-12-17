@@ -8,8 +8,9 @@ is acknowledged, unchanged replies avoid writes, and history is count-limited
 and capped at 256 KiB. Inform timing subtracts collection time from the requested
 interval. Status contains no raw controller configuration or credentials.
 
-Reports, LLDP and VLAN planning share stable physical port numbering. Cable moves
-change uplink status without moving a controller port profile to another jack.
+Reports, LLDP and VLAN planning share the same port numbers. The Askey
+service anchors port 1 to `wan`. An in-wall profile without a fixed WAN jack
+or explicit uplink assigns its rear port number to the active uplink.
 Legacy switch jacks use the swconfig planner, while Linux network devices use the
 bridge-VLAN planner. These paths share logical WLAN identity resolution.
 The optional management collector retains idle enabled radios; telemetry hides
@@ -107,7 +108,7 @@ JSON, one object. Sent on every inform, pending or adopted:
 | `serial` | MAC in upper hex without colons |
 | `model`, `model_display`, `version` | from the chosen model (default `U7PG2`, `UniFi AP-AC-Pro`, `6.8.2.15592`) |
 | `ip`, `hostname`, `netmask`, `gateway_ip` | the AP's |
-| `inform_url`, `inform_ip` | the controller URL and its IPv4 address (looked up when the URL carries a name) |
+| `inform_url`, `inform_ip` | the controller URL and its address. DNS prefers IPv4 and falls back to IPv6. A link-local IPv6 literal needs an interface in the URL, which is omitted from `inform_ip` |
 | `uptime`, `time` | seconds since boot, Unix seconds |
 | `cfgversion` | `"0"` while pending, then the controller's; a mismatch makes the controller re-provision |
 | `default`, `_default_key` | `true` until adopted |
@@ -139,7 +140,7 @@ Network 10.6 uses two paths; handle both.
    connections only from the controller: The host of the configured inform
    URL, the host the device informs to now (the controller can move the
    inform URL at runtime; a host name is looked up), the address in
-   `option console` and the AP's own address. Any other source is refused.
+   `option console` and the AP's own address. Other sources require the optional discovery window.
 2. **Inform reply.** A `setparam` whose `mgmt_cfg` holds `authkey=` and
    `use_aes_gcm=true`. Accept a new key from `mgmt_cfg` only while still on
    the factory key (otherwise a device can get stuck re-adopting).
@@ -149,6 +150,22 @@ management URLs) and then the full `system_cfg` (several KB of
 `section.N.key=value` lines; it contains WLAN passphrases, so it is stored
 mode 600 and never logged). The device echoes the new `cfgversion` and the
 controller shows it as connected.
+
+### Discovery
+
+The CLI flag `-discovery` and UCI option `discovery=1` enable LAN announcements
+on a local AP with the adoption responder running. Both default to off.
+An unadopted AP broadcasts and multicasts a UniFi announcement every ten
+seconds on UDP port 10001. It advertises the device MAC, IPv4 address,
+hostname, model, version, uptime and adoption port.
+
+The 15-minute window starts at service startup or when UniFi removes the AP.
+The first `set-adopt` closes it. The normal controller allowlist still works.
+For additional hosts, `-discovery-from` or `discovery_from` accepts addresses
+or CIDRs separated by commas or spaces. An empty list permits the AP's
+subnet. The responder rechecks access on each guest command and limits
+guest connections to four at once and 30 seconds each. Discovery does
+not enable provisioning.
 
 ### Replies to handle
 
@@ -980,8 +997,9 @@ port list.
   (`br-uow<vid>`) attach to `br-lan.<vid>` while wired-only VLANs are
   hardware-switched inside `br-lan`. If `br-lan` already has non-`uow`
   `bridge-vlan` sections or another UCI section uses `br-lan` directly,
-  `bridge-vlan` management is skipped with a note (while preserving
-  `br-lan.<vid>` Wi-Fi VLAN ports if `vlan_filtering=1` is already active).
+  the planner leaves bridge filtering under user control. Wi-Fi VLANs
+  use `br-lan.<vid>` when the user's bridge carries that VLAN or the
+  existing Wi-Fi bridge already uses it. Otherwise they use `<port>.<vid>`.
   The known uplink port is never removed from `br-lan` or VLAN 1.
 - `uow*` (`uow<vid>`, `uowvlan<vid>`, `uowbv<vid>`) sections are deleted
   again when the VLAN goes away, and disabling `switch.vlan.status` or

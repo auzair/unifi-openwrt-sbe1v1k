@@ -58,6 +58,47 @@ func TestAdoptionViaMgmtCfg(t *testing.T) {
 	}
 }
 
+func TestAdoptedPayloadStats(t *testing.T) {
+	x := newSession(t)
+	x.S.Adopted = true
+	payload := func() map[string]json.RawMessage {
+		t.Helper()
+		b, err := x.Payload(time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+
+	// The simulator has no AP to read from.
+	sim := payload()
+	for _, key := range []string{"sys_stats", "radio_table_stats"} {
+		if len(sim[key]) == 0 || string(sim[key]) == "null" {
+			t.Errorf("simulator missing %s", key)
+		}
+	}
+
+	stats := map[string]any{
+		"sys_stats":         map[string]any{"mem_total": 1 << 30, "loadavg_1": "0.75"},
+		"radio_table_stats": []map[string]any{{"radio": "6e", "channel": 37, "num_sta": 3}},
+	}
+	x.Extra = func() map[string]any { return stats }
+	got := payload()
+	for key, value := range stats {
+		want, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got[key]) != string(want) {
+			t.Errorf("%s = %s, want %s", key, got[key], want)
+		}
+	}
+}
+
 // A later mgmt_cfg must not replace an adopted key (stuck-adopt bug).
 func TestAuthkeyOnlyFromDefault(t *testing.T) {
 	x := newSession(t)
@@ -186,7 +227,7 @@ func TestApplyAdoptAndSSHPort(t *testing.T) {
 
 func TestSetAdoptParse(t *testing.T) {
 	s := &SSHAdopt{Requests: make(chan AdoptRequest, 1)}
-	s.command("/usr/bin/syswrapper.sh set-adopt http://192.168.1.1:8080/inform "+newKey, "192.168.1.1")
+	s.command("/usr/bin/syswrapper.sh set-adopt http://192.168.1.1:8080/inform "+newKey, "192.168.1.1", false)
 	r := <-s.Requests
 	if r.URL != "http://192.168.1.1:8080/inform" || r.Key != newKey || r.Peer != "192.168.1.1" {
 		t.Fatalf("%+v", r)

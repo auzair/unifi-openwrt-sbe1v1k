@@ -192,6 +192,9 @@ func (s *Snapshot) Fields(prev *Snapshot, info CfgInfo, caps map[string]RadioCap
 			}
 		}
 		var lldp []map[string]any
+		known := s.knownUplinkPort()
+		seenLLDP := map[string]bool{}
+		lost := s.switchLLDPFallback(known)
 		for _, n := range s.LLDP {
 			if n.Port == uplinkName && uplinkNeighbors > 1 && !slices.Contains(n.MgmtIPs, s.Gateway) {
 				continue
@@ -199,6 +202,15 @@ func (s *Snapshot) Fields(prev *Snapshot, info CfgInfo, caps map[string]RadioCap
 			local := n.Port
 			if p := s.switchLLDPPort(n); p != nil {
 				local = p.Name
+			} else if lost != "" && lost == n.ChassisID && known.onSwitchCPU(n.Port) {
+				local = known.Name
+			}
+			// lldpd hears one neighbour on every VLAN device of the CPU port
+			if local != n.Port {
+				if seenLLDP[local+" "+n.ChassisID+" "+n.PortID] {
+					continue
+				}
+				seenLLDP[local+" "+n.ChassisID+" "+n.PortID] = true
 			}
 			for _, row := range rows {
 				if row["ifname"] != local {
@@ -798,11 +810,25 @@ func (s *Snapshot) knownUplinkPort() *Port {
 // UplinkPortName returns the OpenWrt netdev name of the uplink port when known
 // explicitly (UplinkName) or from the gateway's FDB entry, or "" when only a
 // guess would be available.
+//
+// A jack of a swconfig switch is not a netdev, so it is never returned: The
+// translator would write bridge VLANs for a device that does not exist.
 func (s *Snapshot) UplinkPortName() string {
-	if p := s.knownUplinkPort(); p != nil {
+	if p := s.knownUplinkPort(); p != nil && p.Switch == "" {
 		return p.Name
 	}
 	return ""
+}
+
+// SwitchJack reports whether name is a jack of a swconfig switch (reported
+// to the controller, but not a netdev that settings can be applied to).
+func (s *Snapshot) SwitchJack(name string) bool {
+	for _, p := range s.Ports {
+		if p.Switch != "" && p.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 type numberedPort struct {
@@ -813,10 +839,8 @@ type numberedPort struct {
 // numberedPorts assigns stable UniFi port_idx values to physical Ethernet ports.
 // When -uplink-port or a dedicated "wan"/"wan0" port is present, that fixed jack
 // occupies the uplink slot (RearUplink or 1) and the remaining ports keep their
-// physical order. On switch-style APs without a dedicated WAN jack (e.g.
-// lan1..lan4), ports keep their fixed 1..N positions regardless of which jack
-// currently carries the uplink cable so controller port settings never shift to
-// another jack.
+// physical order. Without a fixed jack, plain APs use physical order and
+// in-wall models put the active uplink at RearUplink.
 func (s *Snapshot) numberedPorts() []numberedPort {
 	var all []Port
 	for _, p := range s.Ports {
@@ -849,6 +873,17 @@ func (s *Snapshot) numberedPorts() []numberedPort {
 	}
 
 	rear := s.RearUplink > 0
+	if rear && anchor < 0 {
+		// Without a fixed rear jack the active uplink takes its place.
+		if up := s.uplinkPort(); up != nil {
+			for i, p := range all {
+				if p.Name == up.Name {
+					anchor = i
+					break
+				}
+			}
+		}
+	}
 	if anchor >= 0 {
 		ordered := make([]Port, 0, len(all))
 		ordered = append(ordered, all[anchor])
@@ -864,9 +899,7 @@ func (s *Snapshot) numberedPorts() []numberedPort {
 		return out
 	}
 
-	// No dedicated WAN jack and no -uplink-port: number in fixed physical order
-	// (skipping RearUplink only if a RearUplink model has >= RearUplink ports
-	// and a fixed uplink; here 1..N stays completely invariant to cable moves).
+	// No anchor. Keep physical order.
 	out := make([]numberedPort, len(all))
 	for i, p := range all {
 		out[i] = numberedPort{idx: i + 1, port: p}
@@ -889,7 +922,10 @@ func (s *Snapshot) DownlinkPorts() map[int]string {
 	}
 	out := map[int]string{}
 	for _, np := range numbered {
-		if np.port.Name == up.Name || np.port.Switch != "" {
+		if np.port.Switch != "" {
+			return nil // hardware jacks use the separate legacy planner
+		}
+		if np.port.Name == up.Name {
 			continue
 		}
 		out[np.idx] = np.port.Name
@@ -1020,14 +1056,4 @@ func parentDevice(bssid string, neigh map[string]string) string {
 		}
 	}
 	return found
-}
-
-func reportedPortIndex(i, rearIndex int, rear bool) int {
-	if rear && i == 0 {
-		return rearIndex
-	}
-	if rear && i < rearIndex {
-		return i
-	}
-	return i + 1
 }

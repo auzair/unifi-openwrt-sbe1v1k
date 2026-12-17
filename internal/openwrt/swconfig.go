@@ -201,7 +201,12 @@ func bridgeVLANs(secs *secMap, cpu []string, untagged int) map[string]bridgeVLAN
 				}
 			}
 		}
-		for _, e := range parseFDB(secs.get("brfdb " + br)) {
+		fdb := secs.get("brfdb " + br)
+		if br == "br-lan" && len(fdb) == 0 {
+			fdb = secs.get("fdb") // read once, as the main forwarding database
+		}
+		for _, e := range parseFDB(fdb) {
+
 			v := vid[e.Port]
 			if v == 0 || e.Local {
 				continue
@@ -406,4 +411,46 @@ func (s *Snapshot) switchLLDPPort(n LLDPNeighbor) *Port {
 		}
 	}
 	return nil
+}
+
+// onSwitchCPU: dev is a CPU-facing device of this jack's switch, or a VLAN
+// device on one.
+func (p *Port) onSwitchCPU(dev string) bool {
+	dev, _, _ = strings.Cut(dev, ".")
+	for _, c := range p.SwitchCPU {
+		if dev == c {
+			return true
+		}
+	}
+	return false
+}
+
+// switchLLDPFallback: the chassis ID of the one neighbour that is reported
+// on the uplink jack without an ARL entry, or "". Many switches send a
+// chassis ID that is not the source address of their frames, so the ARL never
+// holds it. Such a neighbour showed on the uplink before the jacks were
+// reported, and it stays there when it is the only one the ARL does not place
+// and the ARL places no other neighbour on the uplink jack. In every other
+// case the jack is not known and the neighbour is left out.
+func (s *Snapshot) switchLLDPFallback(up *Port) string {
+	if up == nil || up.Switch == "" || !up.Up {
+		return ""
+	}
+	lost := ""
+	for _, n := range s.LLDP {
+		if !up.onSwitchCPU(n.Port) {
+			continue
+		}
+		p := s.switchLLDPPort(n)
+		switch {
+		case p != nil && p.Name == up.Name:
+			return "" // the uplink's neighbour is known
+		case p != nil || n.ChassisID == lost:
+		case lost != "":
+			return "" // more than one without a jack
+		default:
+			lost = n.ChassisID
+		}
+	}
+	return lost
 }

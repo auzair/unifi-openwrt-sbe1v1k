@@ -45,8 +45,9 @@ import (
 //     network.uowbv<vid> (bridge-vlan) sections directly on br-lan, and Wi-Fi
 //     VLAN bridges (br-uow<vid>) attach to br-lan.<vid>. If br-lan already has
 //     non-uow bridge-vlan sections or another UCI section uses br-lan directly,
-//     bridge-vlan management is skipped with a note (while preserving
-//     br-lan.<vid> Wi-Fi VLAN ports if vlan_filtering=1 is already active). The
+//     bridge-vlan management is skipped with a note. On such a bridge a
+//     Wi-Fi VLAN uses br-lan.<vid> when the user's own bridge-vlan carries
+//     that VLAN or the bridge is already there, else <port>.<vid>. The
 //     known uplink port is never removed from br-lan or VLAN 1.
 
 var vlanBridge = regexp.MustCompile(`\.(\d{1,4})$`)
@@ -244,6 +245,7 @@ func planVLAN(cfg Cfg, cur UCI, f Features, r *Result) []Op {
 	}
 	var existingUowBV []string
 	hasOtherBV := false
+	userBV := map[string]bool{} // VLAN ids of the user's own bridge-vlan sections on br-lan
 	hasOtherBrLan := false
 	inUowVLAN := map[string]bool{}
 	for k, v := range cur {
@@ -256,6 +258,7 @@ func planVLAN(cfg Cfg, cur UCI, f Features, r *Result) []Op {
 				existingUowBV = append(existingUowBV, k)
 			} else if cur[k+".device"] == "br-lan" {
 				hasOtherBV = true
+				userBV[strings.Trim(cur[k+".vlan"], "'")] = true
 			}
 			continue
 		}
@@ -492,7 +495,13 @@ func planVLAN(cfg Cfg, cur UCI, f Features, r *Result) []Op {
 			continue
 		}
 		var parent string
-		if keepBridgeVLAN {
+		// A bridge the user filters themselves carries this VLAN only when
+		// they gave it a bridge-vlan section. Without one br-lan.<vid> would
+		// get no frames, so the 802.1Q device on the port is used, as before.
+		// A bridge that is already on br-lan.<vid> stays there.
+		onBrLan := strings.Trim(cur["network.uowvlan"+id+".ports"], "'") == "br-lan."+id
+		onUserBridge := (hasOtherBV || hasOtherBrLan) && !userBV[id] && !want["network.uowbv"+id] && !onBrLan
+		if keepBridgeVLAN && !onUserBridge {
 			if !hasOtherBV && !hasOtherBrLan && !want["network.uowbv"+id] {
 				r.Notes = append(r.Notes, fmt.Sprintf("vlan %s: bridge-vlan active but uplink port is not known: not set up", id))
 				continue

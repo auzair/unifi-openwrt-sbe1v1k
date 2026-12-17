@@ -675,3 +675,35 @@ func TestAdditiveLegacySwitchTrunk(t *testing.T) {
 		t.Fatal("management mismatch accepted")
 	}
 }
+
+// A bridge the user filters themselves: A Wi-Fi VLAN goes on br-lan.<vid>
+// only when the user gave that VLAN a bridge-vlan section. Without one it
+// goes on the port's 802.1Q device, as without filtering.
+func TestVLANUserFilteredBridge(t *testing.T) {
+	cfg := Cfg{
+		"wireless.6.devname": "wifi0ap5", "wireless.6.ssid": "test",
+		"bridge.2.devname": "br0.77", "bridge.2.port.1.devname": "wifi0ap5", "bridge.2.port.3.devname": "eth0.77",
+	}
+	base := func() UCI {
+		return UCI{"network.d": "device", "network.d.name": "br-lan", "network.d.ports": "lan1", "network.d.vlan_filtering": "1",
+			"network.bv1": "bridge-vlan", "network.bv1.device": "br-lan", "network.bv1.vlan": "1", "network.bv1.ports": "lan1:u*",
+			"network.lan": "interface", "network.lan.device": "br-lan.1"}
+	}
+	ports := func(cur UCI) string {
+		var r Result
+		for _, o := range planVLAN(cfg, cur, Features{}, &r) {
+			if o.Key == "network.uowvlan77.ports" && o.List != nil {
+				return o.List[0]
+			}
+		}
+		return ""
+	}
+	if got := ports(base()); got != "lan1.77" {
+		t.Errorf("VLAN 77 without the user's bridge-vlan: ports %q, want lan1.77", got)
+	}
+	with := base()
+	with["network.bv77"], with["network.bv77.device"], with["network.bv77.vlan"], with["network.bv77.ports"] = "bridge-vlan", "br-lan", "77", "lan1:t"
+	if got := ports(with); got != "br-lan.77" {
+		t.Errorf("VLAN 77 with the user's bridge-vlan: ports %q, want br-lan.77", got)
+	}
+}

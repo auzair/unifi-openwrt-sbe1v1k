@@ -227,3 +227,94 @@ func TestLegacySwitchTrunkClients(t *testing.T) {
 		}
 	}
 }
+
+// A switch whose chassis ID is not the source address of its frames is not
+// in the ARL. As the only neighbour it stays on the uplink jack, where it
+// showed before the jacks were reported.
+func TestLegacySwitchLLDPFallback(t *testing.T) {
+	lldp := func(ids ...string) []LLDPNeighbor {
+		var rows []string
+		for _, id := range ids {
+			rows = append(rows, `{"name":"eth0.1","chassis":[{"id":[{"value":"`+id+`"}]}],"port":[{"id":[{"value":"Port 17"}]}]}`)
+		}
+		return parseLLDP([]byte(`{"lldp":[{"interface":[` + strings.Join(rows, ",") + `]}]}`))
+	}
+	for _, tc := range []struct {
+		name string
+		ids  []string
+		want map[string]string // chassis -> jack
+	}{
+		{"one neighbour, not in the ARL", []string{"02:00:00:00:00:99"}, map[string]string{"02:00:00:00:00:99": "wan"}},
+		{"heard on two VLAN devices", []string{"02:00:00:00:00:99", "02:00:00:00:00:99"}, map[string]string{"02:00:00:00:00:99": "wan"}},
+		{"in the ARL, heard on two VLAN devices", []string{"02:00:00:00:00:03", "02:00:00:00:00:03"}, map[string]string{"02:00:00:00:00:03": "wan"}},
+		{"two not in the ARL", []string{"02:00:00:00:00:98", "02:00:00:00:00:99"}, map[string]string{}},
+		{"the uplink's neighbour is in the ARL", []string{"02:00:00:00:00:03", "02:00:00:00:00:99"}, map[string]string{"02:00:00:00:00:03": "wan"}},
+		{"a downlink's neighbour is in the ARL", []string{"02:00:00:00:00:04", "02:00:00:00:00:99"}, map[string]string{"02:00:00:00:00:04": "lan1", "02:00:00:00:00:99": "wan"}},
+	} {
+		s, err := Parse([]byte(legacySwitchFixture), time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.LLDP = lldp(tc.ids...)
+		got := map[string]string{}
+		rows, _ := s.Fields(nil, CfgInfo{}, nil)["lldp_table"].([]map[string]any)
+		for _, r := range rows {
+			got[r["chassis_id"].(string)] = r["local_port_name"].(string)
+		}
+		if len(got) != len(tc.want) || len(rows) != len(got) {
+			t.Errorf("%s: lldp_table = %+v", tc.name, rows)
+		}
+		for id, jack := range tc.want {
+			if got[id] != jack {
+				t.Errorf("%s: %s on %q, want %q", tc.name, id, got[id], jack)
+			}
+		}
+	}
+	// Without a known uplink nothing is guessed.
+	s, _ := Parse([]byte(strings.Replace(legacySwitchFixture, "Port 1: MAC 02:00:00:00:00:01", "", 1)), time.Time{})
+	s.LLDP = lldp("02:00:00:00:00:99")
+	if rows, ok := s.Fields(nil, CfgInfo{}, nil)["lldp_table"]; ok {
+		t.Fatalf("neighbour placed without a known uplink: %+v", rows)
+	}
+}
+
+// The jacks of a swconfig switch are reported, and nothing else: They are not
+// network devices, so the translator never gets them as ports to configure.
+func TestLegacySwitchJacksAreNotConfigured(t *testing.T) {
+	for _, rear := range []int{0, 5} {
+		for _, name := range []string{"", "wan"} {
+			s, err := Parse([]byte(legacySwitchFixture), time.Time{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.RearUplink, s.UplinkName = rear, name
+			if up := s.UplinkPortName(); up != "" {
+				t.Errorf("rear %d, uplink %q: UplinkPortName = %q", rear, name, up)
+			}
+			if d := s.DownlinkPorts(); d != nil {
+				t.Errorf("rear %d, uplink %q: DownlinkPorts = %v", rear, name, d)
+			}
+			rows := s.Fields(nil, CfgInfo{}, nil)["port_table"].([]map[string]any)
+			if len(rows) != 5 {
+				t.Fatalf("rear %d, uplink %q: port_table = %+v", rear, name, rows)
+			}
+			idx := map[string]any{}
+			for _, r := range rows {
+				idx[r["ifname"].(string)] = r["port_idx"]
+			}
+			want := map[string]any{"wan": 1, "lan1": 2, "lan2": 3, "lan3": 4, "lan4": 5}
+			if rear == 5 {
+				want = map[string]any{"lan1": 1, "lan2": 2, "lan3": 3, "lan4": 4, "wan": 5}
+			}
+			for jack, n := range want {
+				if idx[jack] != n {
+					t.Errorf("rear %d, uplink %q: %s is port %v, want %v", rear, name, jack, idx[jack], n)
+				}
+			}
+		}
+	}
+	s, _ := Parse([]byte(legacySwitchFixture), time.Time{})
+	if !s.SwitchJack("wan") || !s.SwitchJack("lan3") || s.SwitchJack("eth0") {
+		t.Error("SwitchJack")
+	}
+}

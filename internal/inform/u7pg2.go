@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -78,6 +79,8 @@ func U7PG2Fields(d Device) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// the interface of a link-local address means nothing to the controller
+	informIP, _, _ = strings.Cut(informIP, "%")
 	mac := strings.ToLower(d.MAC.String())
 	serial := d.Serial
 	if serial == "" {
@@ -135,21 +138,23 @@ func DefaultU7PG2Radios() []Radio {
 	}
 }
 
-// informIP: the IPv4 address of the inform URL's host. The URL normally
+// informIP: the address of the inform URL's host. The URL normally
 // carries a literal; a controller with "Override inform host" may send a
 // name, which is looked up (cached for five minutes; a failed lookup keeps
 // the last answer, or else takes the controller address learned for the
-// name, SetInformAddr, and is tried again after a minute).
+// name, SetInformAddr, and is tried again after a minute). A name's IPv4
+// address is preferred; a name with none gives its first IPv6 address. A
+// link-local IPv6 literal needs its interface: [fe80::1%25br-lan].
 func informIP(u string) (string, error) { return InformIP(u) }
 
 // InformIP is informIP for other packages (the SSH adoption allow list).
 func InformIP(u string) (string, error) {
 	h := hostOf(u)
-	if ip := net.ParseIP(h); ip != nil {
-		if ip.To4() == nil {
-			return "", fmt.Errorf("u7pg2: inform_url host must be IPv4: %q", u)
+	if a, err := netip.ParseAddr(h); err == nil {
+		if a.Is6() && a.IsLinkLocalUnicast() && a.Zone() == "" {
+			return "", fmt.Errorf("u7pg2: a link-local inform_url host needs its interface, as in [fe80::1%%25br-lan]: %q", u)
 		}
-		return h, nil
+		return a.Unmap().String(), nil
 	}
 	if h == "" {
 		return "", fmt.Errorf("u7pg2: inform_url has no host: %q", u)
@@ -167,12 +172,21 @@ func InformIP(u string) (string, error) {
 	if e.ip == "" && learned[h] == "" || time.Since(failedAt[h]) >= time.Minute {
 		var ips []net.IP
 		ips, err = lookupIP(h)
+		got := ""
 		for _, ip := range ips {
 			if v4 := ip.To4(); v4 != nil {
-				ipCache[h] = ipEntry{v4.String(), time.Now()}
-				delete(failedAt, h)
-				return v4.String(), nil
+				got = v4.String()
+				break
 			}
+			// no zone comes with a looked-up address, so link-local is no use
+			if got == "" && !ip.IsLinkLocalUnicast() {
+				got = ip.String()
+			}
+		}
+		if got != "" {
+			ipCache[h] = ipEntry{got, time.Now()}
+			delete(failedAt, h)
+			return got, nil
 		}
 		failedAt[h] = time.Now()
 	}
@@ -190,7 +204,7 @@ func InformIP(u string) (string, error) {
 		}
 		return ip, nil
 	}
-	return "", fmt.Errorf("u7pg2: inform_url host %q has no IPv4 address (%v)", h, err)
+	return "", fmt.Errorf("u7pg2: inform_url host %q has no address (%v)", h, err)
 }
 
 // SetInformAddr gives the controller's IPv4 address for an inform host
@@ -241,9 +255,11 @@ func hostOf(u string) string {
 		s = s[:i]
 	}
 	if h, _, err := net.SplitHostPort(s); err == nil {
-		return h
+		s = h
 	}
-	return s
+	// [::1] without a port, and a zone as a URL writes it (%25)
+	s = strings.TrimSuffix(strings.TrimPrefix(s, "["), "]")
+	return strings.Replace(s, "%25", "%", 1)
 }
 
 func orDefault(v, d string) string {

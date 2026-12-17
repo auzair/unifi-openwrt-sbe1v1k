@@ -576,12 +576,13 @@ func (cl *Client) FeaturesForModel(rear int, uplink string) translate.Features {
 			f.LegacySwitch, f.LegacyCPU, f.LegacyUplink = p.Switch, p.SwitchCPUPort, p.SwitchPort
 			f.LegacyCPUDevice, f.LegacyNativeVLAN, f.LegacySlots = p.SwitchCPU[0], p.SwitchNativeVLAN, p.SwitchVLANSlots
 			f.LegacyPorts = p.SwitchVLANPorts
-			snap.UplinkName = uplink
+			snap.UplinkName, snap.RearUplink = uplink, rear
 			if reported := snap.uplinkPort(); reported != nil && reported.Switch == p.Switch && reported.SwitchPort == p.SwitchPort {
 				f.LegacyDownlinks = map[int]int{}
-				for i, port := range snap.physPorts() {
-					if i > 0 && port.Switch == p.Switch && port.SwitchPort != p.SwitchCPUPort && port.SwitchPort != p.SwitchPort {
-						f.LegacyDownlinks[reportedPortIndex(i, rear, rear > 0)] = port.SwitchPort
+				for _, np := range snap.numberedPorts() {
+					port := np.port
+					if port.Switch == p.Switch && port.SwitchPort != p.SwitchCPUPort && port.SwitchPort != p.SwitchPort {
+						f.LegacyDownlinks[np.idx] = port.SwitchPort
 					}
 				}
 			}

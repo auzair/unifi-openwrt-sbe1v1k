@@ -59,6 +59,9 @@ func main() {
 	f.UplinkPort = *uplinkName
 	if snap, err := cl.Collect(); err == nil {
 		snap.UplinkName, snap.RearUplink = *uplinkName, model.RearUplinkPort()
+		if snap.SwitchJack(*uplinkName) {
+			f.UplinkPort = "" // a swconfig jack is not a network device
+		}
 		f.SwitchUplink = snap.UplinkPortName()
 		f.SwitchPorts = snap.DownlinkPorts()
 	}

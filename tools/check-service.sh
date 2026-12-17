@@ -13,6 +13,10 @@ sed -e 's|/sys/class/net/br-lan/address|./mac|g' \
 	-e 's|/etc/rc.d/S17unifi-openwrt-recover|./recover|g' \
 	-e 's|/etc/unifi-openwrt/rollback/pending|./pending|g' \
 	-e 's|/etc/unifi-openwrt/mesh.sh|./mesh|g' \
+	-e 's|/etc/unifi-openwrt/snmpd.conf|./snmpd.conf|g' \
+	-e 's|/etc/init.d/snmpd|./stock-snmpd|g' \
+	-e 's|/usr/sbin/snmpd|./snmpd|g' \
+	-e 's|/var/lib/snmp|./snmp-data|g' \
 	packaging/files/etc/init.d/unifi-openwrt > "$tmp/service"
 cd "$tmp"
 echo 02:00:00:00:00:01 > mac
@@ -64,6 +68,14 @@ for arg in ./agent -telemetry-only=true U7PRO wan 'Example Guest=3' -profile-cap
 if grep -Eq '^-(apply|mesh-uplink|portal-listen|ft-relay|apply-snmp|snmp-temperature)(=true|$)' args.main; then
 	echo 'Management enabled by default' >&2; exit 1
 fi
+if has -discovery; then echo 'Discovery enabled by default' >&2; exit 1; fi
+reset
+echo discovery=invalid > options
+reject 'Invalid discovery'
+reset
+printf '%s\n' discovery=1 discovery_from=192.0.2.10 > options
+start_service
+for arg in -discovery -discovery-from 192.0.2.10; do has "$arg"; done
 for setting_pair in apply=1 mesh_uplink=1 ft_relay=1 portal_listen=:8882 apply_snmp=1 snmp_temperature=1; do
 	reset
 	echo "$setting_pair" > options
@@ -117,6 +129,27 @@ has -apply-snmp
 has -snmp-temperature
 ! has -apply
 test ! -e args.mesh
+reset
+# A leftover config must never start SNMP or touch the stock service
+# in telemetry or preview mode.
+logger() { :; }
+echo fixture > snmpd.conf
+touch snmpd
+printf '%s\n' '#!/bin/sh' 'echo "$1" >> stock-calls' > stock-snmpd
+chmod +x snmpd stock-snmpd
+start_service
+test ! -e args.snmp && test ! -e stock-calls || exit 1
+reset
+echo telemetry_only=0 > options
+start_service
+test ! -e args.snmp && test ! -e stock-calls || exit 1
+reset
+printf '%s\n' telemetry_only=0 apply_snmp=1 > options
+start_service
+grep -Fxq ./snmpd args.snmp
+grep -Fxq ./snmpd.conf args.snmp
+grep -Fxq stop stock-calls
+grep -Fxq disable stock-calls
 reset
 echo profile_caps=invalid > options
 reject 'Invalid boolean'
