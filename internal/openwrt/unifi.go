@@ -52,8 +52,6 @@ func (s *Snapshot) Fields(prev *Snapshot, info CfgInfo, caps map[string]RadioCap
 		"sys_stats": map[string]any{
 			"loadavg_1": fmt.Sprintf("%.2f", s.Load[0]), "loadavg_5": fmt.Sprintf("%.2f", s.Load[1]),
 			"loadavg_15": fmt.Sprintf("%.2f", s.Load[2]),
-			"mem_total":  s.MemTotal, "mem_used": s.MemTotal - s.MemFree - s.MemBuf - s.MemCache,
-			"mem_buffer": s.MemBuf,
 		},
 	}
 	if s.Gateway != "" {
@@ -65,11 +63,17 @@ func (s *Snapshot) Fields(prev *Snapshot, info CfgInfo, caps map[string]RadioCap
 		dt, di := s.CPUTotal-prev.CPUTotal, s.CPUIdle-prev.CPUIdle
 		cpu = 100 * float64(dt-di) / float64(dt)
 	}
-	mem := 0.0
-	if s.MemTotal > 0 {
-		mem = 100 * float64(s.MemTotal-s.MemFree-s.MemBuf-s.MemCache) / float64(s.MemTotal)
+	graph := map[string]any{"cpu": fmt.Sprintf("%.1f", cpu), "uptime": fmt.Sprintf("%d", s.Uptime)}
+	m["system-stats"] = graph
+	// Missing or inconsistent memory readings must not become 0% or 100%.
+	if s.MemTotal > 0 && s.MemFree >= 0 && s.MemFree <= s.MemTotal &&
+		s.MemBuf >= 0 && s.MemBuf <= s.MemTotal-s.MemFree &&
+		s.MemCache >= 0 && s.MemCache <= s.MemTotal-s.MemFree-s.MemBuf {
+		used := s.MemTotal - s.MemFree - s.MemBuf - s.MemCache
+		stats := m["sys_stats"].(map[string]any)
+		stats["mem_total"], stats["mem_used"], stats["mem_buffer"] = s.MemTotal, used, s.MemBuf
+		graph["mem"] = fmt.Sprintf("%.1f", 100*float64(used)/float64(s.MemTotal))
 	}
-	m["system-stats"] = map[string]any{"cpu": fmt.Sprintf("%.1f", cpu), "mem": fmt.Sprintf("%.1f", mem), "uptime": fmt.Sprintf("%d", s.Uptime)}
 
 	// The uplink port becomes eth0 (a U7PG2 reports a single eth interface).
 	phys := s.numberedPorts()
@@ -224,7 +228,7 @@ func (s *Snapshot) Fields(prev *Snapshot, info CfgInfo, caps map[string]RadioCap
 		radios[len(radios)-1]["radio_caps"] = value
 		cuTotal, cuRx, cuTx := 0, 0, 0
 		if prev != nil {
-			if pr := prev.radio(r); pr != nil {
+			if pr := prev.radio(r); pr != nil && pr.Band == r.Band && pr.Channel == r.Channel && pr.Survey.Active > 0 {
 				if d := r.Survey.Active - pr.Survey.Active; d > 0 {
 					cuTotal = pct(r.Survey.Busy-pr.Survey.Busy, d)
 					cuRx = pct(r.Survey.Rx-pr.Survey.Rx, d)
@@ -469,7 +473,7 @@ func (s *Snapshot) station(mac string) *Station {
 }
 
 // radio is the same radio in another snapshot: by wifi-device section when
-// it has one (a multi-radio wiphy has several radios on one phy), else by phy.
+// it has one (a multi-radio wiphy has several radios on one phy), else by phy and band.
 func (s *Snapshot) radio(r Radio) *Radio {
 	for i := range s.Radios {
 		if r.Section != "" && s.Radios[i].Section == r.Section {
@@ -480,7 +484,7 @@ func (s *Snapshot) radio(r Radio) *Radio {
 		return nil // not there before, or a wifi-device with no interface up
 	}
 	for i := range s.Radios {
-		if s.Radios[i].Phy == r.Phy {
+		if s.Radios[i].Phy == r.Phy && s.Radios[i].Band == r.Band {
 			return &s.Radios[i]
 		}
 	}

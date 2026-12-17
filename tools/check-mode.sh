@@ -20,7 +20,8 @@ reject() {
 accept() { "$binary" -models -ap local "$@" >/dev/null; }
 accept
 accept -apply=0
-accept -apply=false -wlan-ids 'Example=2,Example Guest=3' -background-scan=true
+accept -manage-neighbors=true
+accept -apply=false -wlan-ids 'Example=2,Example Guest=3' -background-scan=true -manage-neighbors=false
 reject 'unexpected positional argument' unknown-subcommand
 reject 'bad -wlan-ids mapping' -ap local -wlan-ids 'Example=0'
 for option in -mesh-uplink -ft-relay -portal-listen=:8882 -apply-snmp -snmp-temperature; do

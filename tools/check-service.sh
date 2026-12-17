@@ -64,7 +64,7 @@ echo uplink_port=lan1 > options
 reject 'Expected uplink_port=wan'
 reset
 start_service
-for arg in ./agent -background-scan=true U7PRO wan 'Example Guest=3' -profile-caps=true :2222; do has "$arg"; done
+for arg in ./agent -background-scan=true -manage-neighbors=false U7PRO wan 'Example Guest=3' -profile-caps=true :2222; do has "$arg"; done
 if grep -Eq '^-(apply|mesh-uplink|portal-listen|ft-relay|apply-snmp|snmp-temperature)(=true|$)' args.main; then
 	echo 'Management enabled by default' >&2; exit 1
 fi
@@ -91,6 +91,7 @@ led_mapping=status:green
 plan_verbose=1
 profile_caps=0
 background_scan=0
+manage_neighbors=1
 ssh_port=2223
 console=192.0.2.2
 hw_caps=16384
@@ -99,7 +100,7 @@ inform_every=5
 inform_trace=1
 EOF
 start_service
-for arg in -led-mapping status:green -plan-verbose=true -profile-caps=false -background-scan=false :2223 192.0.2.2 16384 5s -inform-trace=true; do has "$arg"; done
+for arg in -led-mapping status:green -plan-verbose=true -profile-caps=false -background-scan=false -manage-neighbors=true :2223 192.0.2.2 16384 5s -inform-trace=true; do has "$arg"; done
 if has -apply; then echo "Unexpected provisioning" >&2; exit 1; fi
 reset
 # A leftover config must never start SNMP or touch the stock service
@@ -111,6 +112,9 @@ printf '%s\n' '#!/bin/sh' 'echo "$1" >> stock-calls' > stock-snmpd
 chmod +x snmpd stock-snmpd
 start_service
 test ! -e args.snmp && test ! -e stock-calls || exit 1
+reset
+echo manage_neighbors=invalid > options
+reject 'Invalid boolean'
 reset
 echo profile_caps=invalid > options
 reject 'Invalid boolean'

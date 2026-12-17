@@ -64,7 +64,7 @@ func pickACS(ap *openwrt.Client, wait time.Duration) bool {
 		if now.Sub(first) < wait {
 			continue
 		}
-		ch := openwrt.PickChannel(f, scans.bssPerChannel())
+		ch := openwrt.PickChannel(f, scans.bssPerChannel(f.Band))
 		if ch == 0 {
 			if !acsNone[f.Section] {
 				acsNone[f.Section] = true

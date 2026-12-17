@@ -82,6 +82,7 @@ func main() {
 	informEvery := flag.Duration("inform-every", 0, "inform at least this often (0 = the controller's interval, 10 s); 2s makes the panel's live bars move")
 	flag.BoolVar(&informTrace, "inform-trace", false, "log inform timing and HTTP status without packet contents")
 	flag.BoolVar(&planVerbose, "plan-verbose", false, "log individual provisioning changes (default summary only)")
+	flag.BoolVar(&scans.manageNeighbors, "manage-neighbors", false, "publish 802.11k neighbors only on standalone APs without usteer")
 	backgroundScan := flag.Bool("background-scan", true, "periodic RF scans (controller-requested scans remain available)")
 	scanMinMemory := flag.Uint("scan-min-memory-mib", 16, "minimum available RAM for local background RF scans, in MiB (0 disables this scan guard)")
 	historyKeep := flag.Int("history-keep", 3, "number of historical controller configs retained on disk (0-20)")
@@ -380,6 +381,10 @@ func main() {
 				s = prev
 			} else {
 				lastErr = ""
+			}
+			// A successful inform may still carry the previous reading.
+			if currentStatus != nil {
+				currentStatus.LastSample, currentStatus.SampleCached = s.Time.UTC(), err != nil
 			}
 			s.UplinkName, s.RearUplink = *uplinkName, model.RearUplinkPort()
 			refreshPortMapping(s)

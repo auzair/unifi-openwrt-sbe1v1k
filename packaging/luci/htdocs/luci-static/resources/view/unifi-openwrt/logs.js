@@ -22,9 +22,13 @@ return view.extend({
 		function refresh() {
 			if (refreshing) return Promise.resolve();
 			refreshing = true;
-			return fetchLogs().then(function(next) { text = next; renderLines(); }).finally(function() { refreshing = false; });
+			return fetchLogs().then(function(next) {
+				if (!output.isConnected || document.hidden || text === next) return;
+				text = next;
+				renderLines();
+			}).finally(function() { refreshing = false; });
 		}
-		poll.add(function() { return auto.checked ? refresh() : Promise.resolve(); }, 10);
+		poll.add(function() { return auto.checked && output.isConnected && !document.hidden ? refresh() : Promise.resolve(); }, 10);
 		return E('div', {}, [E('h2', {}, _('UniFi OpenWrt logs')),
 			E('p', {}, _('Last 100 matching lines, limited to 16 KiB, from OpenWrt’s existing system log. No persistent log file is created. Review private identifiers before sharing.')),
 			E('div', {style:'display:flex;align-items:center;gap:1em;flex-wrap:wrap'}, [

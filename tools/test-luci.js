@@ -31,7 +31,8 @@ function make(name, response, fail=false) {
 	assert.equal(values.apply.readonly, true);
 	assert.equal(values.portal_listen.readonly, true);
 	assert.equal(values.ft_relay.default, '0');
-	for (const key of ['background_scan', 'scan_min_memory_mib', 'led_locate', 'led_blackout', 'led_mapping', 'plan_verbose']) {
+	assert.equal(values.manage_neighbors.default, '0');
+	for (const key of ['manage_neighbors', 'background_scan', 'scan_min_memory_mib', 'led_locate', 'led_blackout', 'led_mapping', 'plan_verbose']) {
 		assert.ok(!values[key].readonly);
 		assert.deepEqual(values[key].dependencies, []);
 	}
@@ -55,6 +56,11 @@ function make(name, response, fail=false) {
 	assert.match(rendered,/https:\/\/192\.0\.2\.1:8080\/inform/);
 	assert.doesNotMatch(rendered,/secret|hidden|Proposed operations/);
 	assert.doesNotMatch(rendered,/View uow logs|unifi-openwrt\/logs/);
+	const cached = make('status', {status:JSON.stringify({running:true,updated:new Date().toISOString(),
+		last_sample:'2025-01-01T00:00:00Z',sample_cached:true,mem_available_kib:-1})});
+	const sample = JSON.stringify(cached.render(await cached.load()));
+	assert.match(sample, /Cached after a collection error/);
+	assert.doesNotMatch(sample, /-1 KiB/);
 	const partial = make('status', {status:JSON.stringify({running:true,provisioning:'partial',updated:new Date().toISOString()})});
 	assert.match(JSON.stringify(partial.render(await partial.load())),/Ethernet port profiles pending/);
 	const stopped = make('status', {status:JSON.stringify({running:false,updated:'2020-01-01T00:00:00Z'})});

@@ -24,6 +24,8 @@ type runtimeStatus struct {
 	Adopted             bool      `json:"adopted"`
 	Phase               string    `json:"provisioning"`
 	Changes             int       `json:"proposed_changes"`
+	LastSample          time.Time `json:"last_sample"`
+	SampleCached        bool      `json:"sample_cached"`
 	LastInform          time.Time `json:"last_successful_inform"`
 	InformErrors        int       `json:"consecutive_inform_errors"`
 	Updated             time.Time `json:"updated"`

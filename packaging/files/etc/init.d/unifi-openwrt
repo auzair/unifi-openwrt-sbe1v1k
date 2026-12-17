@@ -52,7 +52,7 @@ start_service() {
     case "$ssh_port:$hw_caps" in *[!0-9:]*) echo 'Invalid adoption port or hardware capabilities' >&2; return 1;; esac
     [ -n "$ssh_port" ] && [ "$ssh_port" -ge 1 ] && [ "$ssh_port" -le 65535 ] && [ -n "$hw_caps" ] || return 1
     local option value flag booleans
-    booleans='profile_caps background_scan plan_verbose'
+    booleans='profile_caps background_scan manage_neighbors plan_verbose'
     for option in $booleans; do
         case "$option" in profile_caps|background_scan) value=1;; *) value=0;; esac
         config_get value main "$option" "$value"

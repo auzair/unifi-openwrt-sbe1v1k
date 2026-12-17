@@ -19,14 +19,15 @@ import (
 const bgScanEvery = 15 * time.Minute
 
 type scanner struct {
-	mu       sync.Mutex
-	running  bool
-	spectrum bool // an RF scan (spectrum-scan) is running
-	results  map[string]openwrt.ScanResult
-	lastBG   time.Time
-	snap     *openwrt.Snapshot // last AP reading (from the inform)
-	lastRRM  time.Time
-	rrmErr   string
+	mu              sync.Mutex
+	running         bool
+	spectrum        bool // an RF scan (spectrum-scan) is running
+	results         map[string]openwrt.ScanResult
+	lastBG          time.Time
+	snap            *openwrt.Snapshot // last AP reading (from the inform)
+	manageNeighbors bool              // off unless this agent is the sole writer
+	lastRRM         time.Time
+	rrmErr          string
 }
 
 var scans = &scanner{results: map[string]openwrt.ScanResult{}}
@@ -48,13 +49,13 @@ func (sc *scanner) start(ap *openwrt.Client, force, spectrum bool) {
 			sc.running, sc.spectrum = false, false
 			sc.lastBG = time.Now()
 			sc.mu.Unlock()
-			sc.syncRRM(ap)
 		}()
 		s, err := ap.Collect()
 		if err != nil {
 			log.Printf("scan: reading the AP: %v", err)
 			return
 		}
+		completed := false
 		for _, r := range s.Radios {
 			iface, busy := "", false
 			for _, v := range r.VAPs {
@@ -76,30 +77,40 @@ func (sc *scanner) start(ap *openwrt.Client, force, spectrum bool) {
 				continue
 			}
 			t0 := time.Now()
-			bss, sv, err := ap.Scan(iface, 4)
+			bss, sv, err := ap.Scan(iface, r.Band, 4)
 			if err != nil {
 				log.Printf("scan %s: %v", r.Band, err)
 				continue
 			}
 			res := openwrt.ScanResult{Band: r.Band, Time: time.Now(), BSS: bss, Spectrum: openwrt.Spectrum(sv, r.Band)}
-			sc.mu.Lock()
-			if old, ok := sc.results[r.Band]; ok && len(res.Spectrum) == 0 {
-				res.Spectrum = old.Spectrum // keep the last RF scan if this one gave no survey
-			}
-			sc.results[r.Band] = res
-			sc.mu.Unlock()
+			sc.record(res)
+			completed = true
 			if force || r.Band == "na" {
 				log.Printf("scan %s (%s): %d networks, %d spectrum rows in %s", r.Band, iface, len(bss), len(res.Spectrum), time.Since(t0).Round(100*time.Millisecond))
 			}
 		}
+		if completed {
+			sc.syncRRM(ap)
+		}
 	}()
+}
+
+func (sc *scanner) record(res openwrt.ScanResult) {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	if len(res.Spectrum) > 0 {
+		res.SpectrumTime = res.Time
+	} else if old, ok := sc.results[res.Band]; ok {
+		res.Spectrum, res.SpectrumTime = old.Spectrum, old.SpectrumTime
+	}
+	sc.results[res.Band] = res
 }
 
 // background: called each loop; starts a gentle scan when due.
 func (sc *scanner) background(ap *openwrt.Client) {
 	sc.mu.Lock()
 	due := !sc.running && time.Since(sc.lastBG) >= bgScanEvery
-	rrmDue := !sc.running && time.Since(sc.lastRRM) >= 5*time.Minute
+	rrmDue := sc.manageNeighbors && !sc.running && time.Since(sc.lastRRM) >= 5*time.Minute
 	sc.mu.Unlock()
 	if due {
 		sc.start(ap, false, false)
@@ -111,6 +122,9 @@ func (sc *scanner) background(ap *openwrt.Client) {
 // syncRRM puts the sibling APs found by the scans into each AP interface's
 // 802.11k neighbour list (docs/internals.md); hostapd forgets it on restart.
 func (sc *scanner) syncRRM(ap *openwrt.Client) {
+	if !sc.manageNeighbors {
+		return
+	}
 	sc.mu.Lock()
 	s := sc.snap
 	var res []openwrt.ScanResult
@@ -187,7 +201,7 @@ func (sc *scanner) fields(f map[string]any, s *openwrt.Snapshot, info openwrt.Cf
 		row["scan_table"] = openwrt.ScanTable(res, now, own, site, neigh)
 		if len(res.Spectrum) > 0 {
 			row["spectrum_table"] = openwrt.SpectrumRows(res.Spectrum)
-			row["spectrum_table_time"] = int(now.Sub(res.Time).Seconds())
+			row["spectrum_table_time"] = max(0, int(now.Sub(res.SpectrumTime).Seconds()))
 		}
 	}
 }
@@ -234,11 +248,12 @@ func (sc *scanner) siblingFT() map[string]openwrt.PeerFT {
 }
 
 // bssPerChannel counts the networks of the last scans by their channel.
-func (sc *scanner) bssPerChannel() map[int]int {
+func (sc *scanner) bssPerChannel(uciBand string) map[int]int {
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
 	out := map[int]int{}
-	for _, r := range sc.results {
+	band := map[string]string{"2g": "ng", "5g": "na", "6g": "6e"}[uciBand]
+	if r, ok := sc.results[band]; ok && band != "" {
 		for _, b := range r.BSS {
 			out[b.Channel]++
 		}

@@ -128,6 +128,9 @@ func (x *Session) Payload(now time.Time) ([]byte, error) {
 		return nil, err
 	}
 	if x.Extra != nil {
+		// The model template contains simulator radios. A partial collector
+		// must never fall back to that inventory.
+		delete(m, "radio_table")
 		for k, v := range x.Extra() {
 			m[k] = v
 		}

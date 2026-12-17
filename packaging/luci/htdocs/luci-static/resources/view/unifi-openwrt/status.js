@@ -53,6 +53,8 @@ function renderStatus(s) {
 		: [_('Stopped'), '#7f1d1d', '#fee2e2'];
 	var badge = E('span', {style: 'display:inline-block;padding:.15em .6em;border-radius:.4em;font-weight:600;color:' + daemon[1] + ';background:' + daemon[2]}, daemon[0]);
 	var inform = Date.parse(s.last_successful_inform);
+	var sample = Date.parse(s.last_sample);
+	var sampled = Number.isFinite(sample) && sample > 0 ? new Date(sample).toLocaleString() : _('Unknown');
 	var rows = [
 		[_('Daemon'), badge],
 		[_('Adopted'), s.adopted ? _('Yes') : _('No')],
@@ -60,9 +62,10 @@ function renderStatus(s) {
 		[_('Configuration mode'), s.apply ? _('Apply UniFi configuration') : _('Runtime commands and configuration preview')],
 		[_('Controller settings'), configurationStatus(s.provisioning)],
 		[_('Last successful inform'), Number.isFinite(inform) && inform > 0 ? new Date(inform).toLocaleString() : _('None yet')],
+		[_('Last AP reading'), s.sample_cached ? _('Cached after a collection error (%s)').format(sampled) : sampled],
 		[_('Consecutive inform errors'), String(s.consecutive_inform_errors || 0)],
 		[_('System uptime'), duration(s.system_uptime_seconds)],
-		[_('Available memory'), typeof s.mem_available_kib === 'number' ? _('%s KiB').format(s.mem_available_kib) : _('Unknown')],
+		[_('Available memory'), typeof s.mem_available_kib === 'number' && s.mem_available_kib >= 0 ? _('%s KiB').format(s.mem_available_kib) : _('Unknown')],
 		[_('Boot recovery'), s.recovery_ready ? _('Ready') : _('Unavailable or not reported')],
 		[_('Rollback pending'), s.rollback_pending ? _('Yes — check provisioning') : _('No')],
 		[_('Status age'), duration(age)]
@@ -88,7 +91,27 @@ return view.extend({
 	},
 	render: function(s) {
 		var panel = E('div', {}, [renderStatus(s)]);
-		poll.add(function() { return readStatus().then(function(next) { dom.content(panel, renderStatus(next)); }); }, 10);
+		var pending;
+		function visible() { return panel.isConnected && !document.hidden; }
+		poll.add(function() {
+			if (!visible()) return Promise.resolve();
+			if (pending) return pending;
+			pending = readStatus().then(function(next) {
+				if (!visible()) return;
+				var current = panel.firstElementChild, updated = renderStatus(next);
+				if (current && current.isEqualNode(updated)) return;
+				// Preserve the table and focus on stable rows. Neither table has handlers.
+				if (current && current.tagName === 'TABLE' && updated.tagName === 'TABLE' &&
+				    current.rows.length === updated.rows.length) {
+					Array.from(updated.rows).forEach(function(row, i) {
+						if (!current.rows[i].isEqualNode(row)) current.rows[i].replaceWith(row);
+					});
+				} else {
+					dom.content(panel, updated);
+				}
+			}).finally(function() { pending = null; });
+			return pending;
+		}, 10);
 		return E('div', {}, [E('h2', {}, _('UniFi OpenWrt status')),
 			panel]);
 	},

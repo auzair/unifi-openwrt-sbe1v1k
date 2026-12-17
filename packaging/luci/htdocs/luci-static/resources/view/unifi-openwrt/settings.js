@@ -9,7 +9,7 @@ return view.extend({
 	load: function() { return callModels().catch(function() { return {}; }); },
 	render: function(catalog) {
 		var m = new form.Map('unifi-openwrt', _('UniFi OpenWrt'),
-			_('Even with configuration preview, UniFi can reboot this AP, disconnect or block clients, run RF scans, control LEDs, update neighbour reports and forward logs. Only develop can apply OpenWrt settings.'));
+			_('Even with configuration preview, UniFi can reboot this AP, disconnect or block clients, run RF scans, control LEDs and forward logs. Only develop can apply OpenWrt settings.'));
 		var s = m.section(form.NamedSection, 'main', 'unifi', _('Local settings'));
 		s.tab('general', _('General'));
 		s.tab('features', _('Features'));
@@ -65,7 +65,8 @@ return view.extend({
 		flag('wireless', 'ft_relay', _('Fast roaming relay'), _('Supports compatible 802.11r configuration. See Diagnostics for hostapd capabilities.'), false);
 		flag('wireless', 'mesh_uplink', _('Mesh Connect'), _('Allows this AP to connect to a compatible UniFi Mesh Parent over Wi-Fi when all wired br-lan ports have been down for 20 seconds. Even a connected LAN client prevents failover. Also enable Mesh Connect for this AP in UniFi Network.'), false);
 		flag('wireless', 'mesh_downlink', _('Mesh Parent (experimental)'), _('Keep this AP connected by Ethernet. Enable site meshing and Mesh Parent for this AP in UniFi Network. Turn off Mesh Connect here. When UniFi sends a mesh downlink configuration, the provisioning preview lists a hidden 5 GHz network. Applying that configuration lets a test AP connect to the native LAN over WDS. For this test, connect the child and its clients to the native LAN.'), false);
-		flag('wireless', 'background_scan', _('Background RF scanning'), _('Periodically looks for nearby access points to populate Wi-Fi neighbour reports. Background scans skip radios serving clients or a mesh uplink and pause when available RAM falls below the configured limit.'), true);
+		flag('wireless', 'background_scan', _('Background RF scanning'), _('Reports nearby networks to UniFi. Background scans skip radios serving clients or a mesh uplink and pause when available RAM falls below the configured limit.'), true);
+		flag('wireless', 'manage_neighbors', _('Publish 802.11k neighbours to hostapd'), _('Leave off with usteer or another neighbour manager. Enable only when this agent is the sole writer. Scans still report to UniFi when off.'), false);
 		var scanMemory = value('wireless', 'scan_min_memory_mib', _('Minimum available RAM for background scans (MiB)'), _('Leave at 16 MiB for normal operation. Lower this only if background scans are repeatedly skipped and the AP is stable under load. A value of 0 disables the memory check for background scans. The separate provisioning memory check still applies.'), '16');
 		scanMemory.datatype = 'uinteger';
 		flag('wireless', 'force_11k', _('802.11k on every WLAN'), _('Neighbour reports even when the controller leaves them off. Needs the full wpad.'), false);

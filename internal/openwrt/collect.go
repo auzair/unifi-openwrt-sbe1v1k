@@ -377,7 +377,7 @@ func parseSnapshot(out []byte, now time.Time, includeIdle bool) (*Snapshot, erro
 		Uptime int64    `json:"uptime"`
 		Load   [3]int64 `json:"load"`
 		Memory struct {
-			Total, Free, Buffered, Cached int64
+			Total, Free, Buffered, Cached *int64
 		} `json:"memory"`
 	}
 	if err := json.Unmarshal(secs.get("info"), &info); err == nil {
@@ -385,7 +385,10 @@ func parseSnapshot(out []byte, now time.Time, includeIdle bool) (*Snapshot, erro
 		for i, l := range info.Load {
 			s.Load[i] = float64(l) / 65536
 		}
-		s.MemTotal, s.MemFree, s.MemBuf, s.MemCache = info.Memory.Total, info.Memory.Free, info.Memory.Buffered, info.Memory.Cached
+		m := info.Memory
+		if m.Total != nil && m.Free != nil && m.Buffered != nil && m.Cached != nil {
+			s.MemTotal, s.MemFree, s.MemBuf, s.MemCache = *m.Total, *m.Free, *m.Buffered, *m.Cached
+		}
 	}
 	if f := strings.Fields(string(secs.get("cpu"))); len(f) >= 5 && f[0] == "cpu" {
 		for i, v := range f[1:] {
@@ -736,7 +739,7 @@ func parseRadio(iface, phy string, secs *secMap) (Radio, error) {
 		r.Band = "6e" // 6 GHz (UniFi's name for the band)
 	}
 	r.Width = 20
-	for _, w := range []int{160, 80, 40} {
+	for _, w := range []int{320, 160, 80, 40} {
 		if strings.HasSuffix(info.HTMode, strconv.Itoa(w)) {
 			r.Width = w
 			break
@@ -782,9 +785,23 @@ func parseRadio(iface, phy string, secs *secMap) (Radio, error) {
 			r.NSS = bits.OnesCount64(m)
 		}
 	}
+	// A shared wiphy can return several in-use blocks in either order.
+	// Bind survey counters to the interface frequency before taking deltas.
+	matched := false
 	for _, line := range strings.Split(string(secs.get("survey "+iface)), "\n") {
 		k, v, ok := strings.Cut(line, ":")
 		if !ok {
+			continue
+		}
+		if strings.TrimSpace(k) == "frequency" {
+			f := strings.Fields(v)
+			matched = false
+			if len(f) == 4 && f[1] == "MHz" && f[2] == "[in" && f[3] == "use]" {
+				matched = info.Frequency > 0 && parseMHz(f[0]) == info.Frequency
+			}
+			continue
+		}
+		if !matched {
 			continue
 		}
 		n := atoi(strings.TrimSuffix(strings.TrimSpace(v), " ms"))
