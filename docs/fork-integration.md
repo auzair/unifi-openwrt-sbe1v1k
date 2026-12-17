@@ -18,7 +18,7 @@ The common code contains the planners and platform implementations. The build po
 | [girthub/unifi-openwrt](https://github.com/girthub/unifi-openwrt/tree/704c705ddc4546438b83891c9dde22e936efc606) | `704c705ddc4546438b83891c9dde22e936efc606` | Per-port native/tagged VLANs, port disablement, bridge-VLAN migration, scoped network/Wi-Fi reloads, FT bridge handling and port-native-VLAN reporting. |
 | [aidanrigoni/unifi-openwrt](https://github.com/aidanrigoni/unifi-openwrt/tree/6ca52f6a1962ce7be67c3a48136cae4b625c91bb) | `6ca52f6a1962ce7be67c3a48136cae4b625c91bb` | WPA2/WPA3 Enterprise, primary RADIUS authentication/accounting, dynamic VLANs and stale credential cleanup; green-LED fallback; `bg-scan` compatibility alias. |
 | [rbferreira/unifi-openwrt](https://github.com/rbferreira/unifi-openwrt/tree/39a967e9d0fddbe4a3f77fca1ce67a76b5d5d14e) | `39a967e9d0fddbe4a3f77fca1ce67a76b5d5d14e` | Wired-gateway ARP probing for mesh recovery, platform support and experimental Apple AirPort/NetBSD reporting and control backend, backend tests, toolchain patches and runbooks. |
-| Existing private `auzair/unifi-wrt` development branch | `00307f6` | Serialized portal requests and tests, preserving single ownership of session state during guest authorization. |
+| Earlier SBE1V1K agent by [auzair](https://github.com/auzair) | [Integrated tests](../cmd/uow/portal_test.go) | Serialized portal requests and tests, preserving single ownership of session state during guest authorization. |
 
 The source documentation and copyright notices remain with the imported code. Historical device and release results in those documents belong to the original authors. This project's current validation is recorded below.
 
@@ -35,7 +35,7 @@ The source documentation and copyright notices remain with the imported code. Hi
 - Idle enabled radios can retain board-derived capabilities in development management mode. Telemetry keeps this fork's policy of omitting empty radios. Radios explicitly disabled in OpenWrt are always omitted.
 - Existing Askey Ethernet speed capabilities, 4×4 radio reporting, EHT fields, WAN/gateway LLDP filtering, the 6 GHz transmit-power sentinel fix and measured adopted statistics remain in place.
 - The doctor adds SBE1V1K checks for `wan`/`lan1`–`lan3`, installed Wi-Fi packages, visible hostapd ubus objects/control sockets and WAN neighbors advertising the default gateway. It reads these sources without changing them.
-- The private branch's portal serialization avoids concurrent mutation of session state by HTTP handlers and the inform loop.
+- The earlier agent’s portal serialization avoids concurrent mutation of session state by HTTP handlers and the inform loop.
 
 ## Tooling and packaging
 

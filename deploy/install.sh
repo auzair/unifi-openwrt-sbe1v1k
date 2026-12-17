@@ -55,6 +55,10 @@ COPYFILE_DISABLE=1 tar cf - ./* | ssh "root@$host" '
 	init=/etc/init.d/unifi-openwrt
 	conf=/etc/config/unifi-openwrt
 	target=/usr/bin/uow
+	if [ -e /usr/bin/unifi-wrt ]; then
+		echo "Legacy unifi-wrt installation found. Preserve adoption state and follow docs/legacy-migration.md." >&2
+		exit 1
+	fi
 	if [ -f unifi-openwrt ]; then
 		if [ -e "$conf" ] || [ -e "$init" ] || [ -e "$target" ]; then
 			echo "Existing service found. Use --binary-only for this fork or migrate manually." >&2

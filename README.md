@@ -67,6 +67,8 @@ Enterprise WLAN support needs a compatible full `wpad` package and a reachable R
 
 ## Before installing
 
+**Already running `/usr/bin/unifi-wrt`?** Follow the [legacy migration guide](docs/legacy-migration.md) first. The executable and default adoption-state directory changed. A binary-only update cannot migrate the old service.
+
 This project targets the OpenWrt board ID `askey,sbe1v1k` on `qualcommbe/ipq95xx`. It does not flash OpenWrt. You need an existing, working AP with `wan` bridged into `br-lan`, SSH access and an accessible UniFi Network controller. Check the AP first.
 
 ```sh
@@ -120,6 +122,8 @@ For an OpenWrt package build, see [Packaging](docs/packaging.md). Choose one ins
 
 ## Verify and update
 
+Use the [telemetry field map](docs/field-map.md) to match UniFi readings to OpenWrt. The [earlier hardware results](docs/lab-validation.md) explain how to distinguish a missing measurement from a controller display limitation.
+
 Run these checks over SSH on the AP.
 
 ```sh
@@ -164,6 +168,6 @@ Adoption was verified with the modified telemetry agent. Unmodified upstream ado
 
 Run `sh tools/check.sh` on Linux for formatting, module verification, vet, Go tests, service and installer checks and an ARM64 build. Tests use synthetic or sanitized data and need no controller access.
 
-See [how the telemetry works](docs/internals.md) and [contributing](CONTRIBUTING.md). This fork builds on [Antonio Costa's unifi-openwrt](https://github.com/antoniocosta/unifi-openwrt). The upstream project also supports controller management and additional hardware.
+See [how the telemetry works](docs/internals.md), [how to review upstream changes](docs/upstream.md) and [contributing](CONTRIBUTING.md). This fork builds on [Antonio Costa's unifi-openwrt](https://github.com/antoniocosta/unifi-openwrt). The upstream project also supports controller management and additional hardware.
 
 This independent project is unaffiliated with Ubiquiti and OpenWrt. UniFi's unofficial device protocol can change between controller versions. See the [GPL-2.0-or-later license](LICENSE), [third-party notices](NOTICE) and [upstream contributor credits](https://github.com/antoniocosta/unifi-openwrt/blob/0134660334713bc78a339292cc9210cb031c2b6f/README.md#credits).
