@@ -138,3 +138,51 @@ func TestParseLanBridgeVLAN(t *testing.T) {
 		t.Fatalf("got IP=%q Netmask=%q MAC=%q", s.IP, s.Netmask, s.MAC)
 	}
 }
+
+func TestNewTarget(t *testing.T) {
+	target := func(file string) (Target, error) {
+		return NewTarget("192.0.2.1:22", "root", "key", "known_hosts", file)
+	}
+	tg, err := target("")
+	if err != nil || tg.KeyFile != "key" || tg.KnownHosts != "known_hosts" || tg.Password != "" {
+		t.Fatal("expected key authentication and known-hosts checking by default")
+	}
+	file := t.TempDir() + "/password"
+	if _, err := target(file); err == nil {
+		t.Fatal("accepted a missing password file")
+	}
+	for _, content := range []string{"\n", "fixture\r\n"} {
+		if err := os.WriteFile(file, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		tg, err := target(file)
+		if content == "\n" {
+			if err == nil {
+				t.Fatal("accepted an empty password")
+			}
+		} else if err != nil || tg.Password != "fixture" || tg.KnownHosts != "known_hosts" {
+			t.Fatal("password file did not preserve the OpenWrt SSH settings")
+		}
+	}
+}
+
+func TestOpenWrtVAPCounters(t *testing.T) {
+	s := &Snapshot{Radios: []Radio{{
+		Band: "6e", Channel: 37, NSS: 4, EHT: true,
+		VAPs: []Radio{{Mode: "Master", Stations: []Station{
+			{MAC: "02:00:00:00:00:a1", TxPackets: 12, TxRetries: 3, TxFailed: 1},
+			{MAC: "02:00:00:00:00:a2", TxPackets: 8, TxRetries: 2, TxFailed: 2},
+		}}},
+	}}}
+	fields := s.Fields(nil, CfgInfo{}, nil)
+	radio := fields["radio_table"].([]map[string]any)[0]
+	if radio["is_11be"] != true || radio["nss"] != 4 || fields["support_wifi6e"] != true {
+		t.Fatalf("missing 6 GHz radio capabilities: %v", radio)
+	}
+	vap := fields["vap_table"].([]map[string]any)[0]
+	for key, want := range map[string]int64{"tx_total": 20, "tx_retries": 5, "wifi_tx_attempts": 25, "wifi_tx_dropped": 3, "tx_success": 17} {
+		if vap[key] != want {
+			t.Errorf("%s = %v, want %d", key, vap[key], want)
+		}
+	}
+}

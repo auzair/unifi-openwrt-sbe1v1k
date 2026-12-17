@@ -27,7 +27,7 @@ import (
 // target, which no answer to the kernel's own requests does, and no ARP
 // table takes anything in from it.
 func wireProbe(args []string) int {
-	gw, tries, send, _, ok := wireProbeArgs(args)
+	gw, tries, send, ok := wireProbeArgs(args)
 	if !ok {
 		fmt.Fprintln(os.Stderr, "usage: uow wire-probe GATEWAY TRIES IFACE...")
 		return 2

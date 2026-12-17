@@ -59,30 +59,6 @@ func (s *Snapshot) Fields(prev *Snapshot, info CfgInfo, caps map[string]RadioCap
 	if s.Gateway != "" {
 		m["gateway_ip"] = s.Gateway
 	}
-	// Board temperature and fan, the names a UniFi switch uses for them (an AP
-	// has none of its own; a controller that does not read them for an AP drops
-	// them). Only a platform that reads sensors fills them (AirPort: envstat).
-	if deg, ok := s.Thermal.Hottest(); ok {
-		m["has_temperature"], m["general_temperature"] = true, deg
-		// The console's device record kept has_temperature and showed no value
-		// for the scalar. This repository has no capture of what a real device
-		// sends, so the array form of the gateways' inform ({name, type, value}
-		// per sensor) goes along with the scalar; which one the console reads
-		// for an AP is to be confirmed against it.
-		m["temperatures"] = s.Thermal.tempRows()
-	}
-	if len(s.Thermal.Fans) > 0 {
-		m["has_fan"] = true
-		if s.Thermal.HasDuty {
-			m["fan_level"] = s.Thermal.Duty
-		}
-	}
-	if s.Firmware != "" {
-		// the unit's real firmware, in a key the controller has no use for: the
-		// "version" field stays the model's, because the controller decides
-		// upgrades from it
-		m["airport_firmware"] = s.Firmware
-	}
 	// system-stats: what the controller graphs as CPU / Memory (strings, like a UAP)
 	cpu := 0.0
 	if prev != nil && s.CPUTotal > prev.CPUTotal {
@@ -130,17 +106,11 @@ func (s *Snapshot) Fields(prev *Snapshot, info CfgInfo, caps map[string]RadioCap
 			} else if rear {
 				name = fmt.Sprintf("Port %d", idx)
 			}
-			if p.Label != "" && !rear {
-				name = p.Label
-			}
 			speed := p.Speed
 			if !p.Up || speed < 0 {
 				speed = 0
 			}
 			uplink := p.Up && s.uplinkPort() != nil && p.Name == s.uplinkPort().Name
-			if s.PortsOrdered && (s.UplinkChannel("na") > 0 || s.UplinkChannel("ng") > 0) {
-				uplink = false
-			}
 			media, caps := p.Media, p.SpeedCaps
 			if media == "" {
 				media = "GE"
@@ -393,9 +363,6 @@ func (s *Snapshot) Fields(prev *Snapshot, info CfgInfo, caps map[string]RadioCap
 				txPk += st.TxPackets
 				sig += st.Signal
 			}
-			// a platform with radio-wide 802.11 counters and none per client
-			// (AirPort) passes them in the VAP's stats
-			retries, failed, txPk = max(retries, v.Stats["wifi_retries"]), max(failed, v.Stats["wifi_failed"]), max(txPk, v.Stats["wifi_tx"])
 			vap := map[string]any{
 				"name": vname, "radio_name": name, "radio": r.Band,
 				"essid": v.SSID, "bssid": v.BSSID, "channel": r.Channel, "tx_power": r.TxPower,
@@ -618,15 +585,6 @@ func (s *Snapshot) portMACs(port, vlan int) []map[string]any {
 // physPorts: the physical Ethernet ports, the uplink port first. Virtual
 // devices (no MAC: teql0 and the like) are left out.
 func (s *Snapshot) physPorts() []Port {
-	if s.PortsOrdered {
-		var all []Port
-		for _, p := range s.Ports {
-			if p.MAC != "" {
-				all = append(all, p)
-			}
-		}
-		return all
-	}
 	up := s.uplinkPort()
 	var out []Port
 	if up != nil {

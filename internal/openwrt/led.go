@@ -232,9 +232,6 @@ func (cl *Client) ShowLED(s LEDState) error {
 }
 
 func (cl *Client) ShowSelectedLED(s LEDState, mapping string) error {
-	if cl.IsAirPort() {
-		return cl.airportLED(s)
-	}
 	leds, err := cl.SelectedLEDs(mapping)
 	if err != nil {
 		return err

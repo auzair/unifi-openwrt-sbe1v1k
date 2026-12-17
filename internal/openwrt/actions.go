@@ -39,11 +39,6 @@ func (cl *Client) SetLED(mode string) error {
 // Reboot restarts the AP (UniFi "Restart"). It returns before the AP goes
 // down.
 func (cl *Client) Reboot() error {
-	if cl.IsAirPort() {
-		_, err := cl.run(`(sleep 3; /sbin/reboot) >/dev/null 2>&1 </dev/null &`)
-		cl.Close()
-		return err
-	}
 	_, err := cl.Run(`logger -t unifi-openwrt "restart requested by the UniFi controller"; (sleep 3; reboot) >/dev/null 2>&1 </dev/null &`)
 	cl.Close()
 	return err
@@ -70,9 +65,6 @@ var macOK = regexp.MustCompile(`^[0-9a-f]{2}(:[0-9a-f]{2}){5}$`)
 // Kick disconnects a client from every BSS (UniFi "Reconnect"); it may come
 // straight back.
 func (cl *Client) Kick(mac string) error {
-	if cl.IsAirPort() {
-		return cl.kickAirPort(mac)
-	}
 	s, err := hostapdLoop([]string{mac}, `ubus call $o del_client "{\"addr\":\"$m\",\"reason\":5,\"deauth\":true,\"ban_time\":0}" >/dev/null 2>&1`)
 	if err != nil {
 		return err

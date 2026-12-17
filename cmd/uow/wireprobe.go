@@ -7,29 +7,19 @@ import (
 	"encoding/binary"
 	"net"
 	"strconv"
-	"strings"
 )
 
-// wireProbeArgs reads "GATEWAY TRIES IFACE... [+IFACE...]": the interfaces to
-// send the request out of, and with a + those to listen on as well (used
-// where a socket hears one interface only).
-func wireProbeArgs(args []string) (gw net.IP, tries int, send, listen []string, ok bool) {
+// wireProbeArgs reads the gateway, retry count and wired interfaces.
+func wireProbeArgs(args []string) (gw net.IP, tries int, send []string, ok bool) {
 	if len(args) < 3 {
-		return nil, 0, nil, nil, false
+		return nil, 0, nil, false
 	}
 	gw = net.ParseIP(args[0]).To4()
 	tries, err := strconv.Atoi(args[1])
 	if gw == nil || err != nil || tries < 1 || tries > 10 {
-		return nil, 0, nil, nil, false
+		return nil, 0, nil, false
 	}
-	for _, a := range args[2:] {
-		if l, plus := strings.CutPrefix(a, "+"); plus {
-			listen = append(listen, l)
-		} else {
-			send = append(send, a)
-		}
-	}
-	return gw, tries, send, listen, len(send) > 0
+	return gw, tries, args[2:], true
 }
 
 // arpProbe is an Ethernet frame with an ARP request for ip from mac, sender

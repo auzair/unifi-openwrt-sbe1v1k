@@ -73,8 +73,7 @@ func main() {
 	apUser := flag.String("ap-user", "root", "ssh user on the AP")
 	apKey := flag.String("ap-key", "ap_ed25519", "ssh key for the AP")
 	apKH := flag.String("ap-known-hosts", "ap_known_hosts", "known_hosts with the AP's key")
-	apPlatform := flag.String("ap-platform", "", "what -ap is: empty = OpenWrt; \"airport\" = an Apple AirPort base station over its debug SSH login (with -apply only its WLANs are configured: one hostapd per WLAN)")
-	apPwFile := flag.String("ap-password-file", "", "log in to -ap with the password in this file instead of -ap-key (AirPort: the admin password)")
+	apPwFile := flag.String("ap-password-file", "", "log in to -ap with the password in this file instead of -ap-key")
 	hostname := flag.String("hostname", "OpenWrt", "hostname reported to the controller")
 	wifiCaps := flag.Int("wifi-caps", 0, "UNIFI_WIFI_CAP bitmap to claim (131072 = WPA3); only what the AP can do")
 	uplinkName := flag.String("uplink-port", "", "port that is always the uplink (e.g. wan); empty = the port the gateway is behind")
@@ -154,7 +153,7 @@ func main() {
 	uplinkPort = *uplinkName
 	provisioningModel = *modelCode
 	log.SetFlags(log.Ldate | log.Ltime)
-	log.SetOutput(syslogTap) // stderr as before; a copy for the AirPort's remote syslog while it is on
+
 	if *listModels {
 		for _, m := range models.All() {
 			fmt.Println(m)
@@ -221,7 +220,7 @@ func main() {
 		if addr == "" {
 			addr = "local" // on the AP itself
 		}
-		cl := openwrt.NewClient(apTarget(addr, *apUser, *apKey, *apKH, *apPlatform, *apPwFile))
+		cl := openwrt.NewClient(apTarget(addr, *apUser, *apKey, *apKH, *apPwFile))
 		defer cl.Close()
 		b, err := cl.Dump()
 		if err != nil {
@@ -234,11 +233,7 @@ func main() {
 		if err := os.WriteFile(*dump, b, 0o600); err != nil {
 			log.Fatal(err)
 		}
-		parse := openwrt.Parse
-		if *apPlatform == openwrt.PlatformAirPort {
-			parse = openwrt.ParseAirPort
-		}
-		if s, err := parse(b, time.Now()); err != nil {
+		if s, err := openwrt.Parse(b, time.Now()); err != nil {
 			fmt.Printf("wrote %s (the daemon cannot read this AP: %v)\n", *dump, err)
 		} else {
 			fmt.Printf("wrote %s: %q, %s, %d radios, %d ports\n", *dump, s.Model, s.Release, len(s.Radios), len(s.Ports))
@@ -263,7 +258,7 @@ func main() {
 			log.Fatalf("refusing MAC %s: without -ap only a locally administered MAC is allowed", mac)
 		}
 	} else {
-		ap = openwrt.NewClient(apTarget(*apAddr, *apUser, *apKey, *apKH, *apPlatform, *apPwFile))
+		ap = openwrt.NewClient(apTarget(*apAddr, *apUser, *apKey, *apKH, *apPwFile))
 		ap.IncludeIdleRadios = !*telemetryOnly
 		defer ap.Close()
 		if snap, err = ap.Collect(); err != nil {
@@ -283,15 +278,12 @@ func main() {
 		if !strings.EqualFold(snap.MAC, mac.String()) {
 			log.Fatalf("refusing: -mac %s is not the AP's MAC (%s, %q)", mac, snap.MAC, snap.Model)
 		}
-		if *apply && !ap.IsAirPort() {
+		if *apply {
 			if err := ap.RecoveryReady(); err != nil {
 				log.Fatalf("provisioning recovery unavailable: %v", err)
 			}
 		}
 		log.Printf("AP: %q %s, %s, ip %s, %d radios", snap.Model, snap.Release, snap.MAC, snap.IP, len(snap.Radios))
-		if snap.Firmware != "" || snap.Country != "" {
-			log.Printf("AirPort firmware %q, radio country %q (fixed in this unit)", snap.Firmware, snap.Country)
-		}
 		for _, r := range snap.OffRadios {
 			log.Printf("omitting disabled OpenWrt radio %s from telemetry", r)
 		}
@@ -353,15 +345,8 @@ func main() {
 			log.Fatal(err)
 		}
 	}
-	if *apply {
-		switch {
-		case ap != nil && ap.IsAirPort():
-			// no logread and no syslogd on the base station: the daemon sends its own
-			// log and the hostapd logs of its VAPs (airport_syslog.go)
-			go airportSyslog(x, ap, *stateDir)
-		case *apAddr == "local": // the daemon runs on the AP: logread is ours
-			go syslogForwarder(x, *stateDir)
-		}
+	if *apply && *apAddr == "local" {
+		go syslogForwarder(x, *stateDir)
 	}
 	var portalReqs chan portalRequest
 	if portalListen != "" {
@@ -391,13 +376,6 @@ func main() {
 			radioCaps[b] = openwrt.RadioCaps{IEEEModes: r.IEEEModes, RadioCaps: r.RadioCaps, RadioCaps2: r.RadioCaps2, HasDFS: r.HasDFS, HasFCCDFS: r.HasFCCDFS}
 		}
 		log.Printf("profile caps: %s wifi_caps=%d wifi_caps2=%d fw_caps=%d fw2_caps=%d", p.Model, p.WifiCaps, p.WifiCaps2, p.FWCaps, p.FW2Caps)
-	}
-	if ap != nil && ap.IsAirPort() {
-		// claim nothing this hardware is proven unable to do (WPA3)
-		if c := openwrt.AirPortWifiCaps(x.WifiCaps); c != x.WifiCaps {
-			log.Printf("AirPort: wifi_caps %d -> %d (WPA3 bit cleared: the radio driver cannot do it)", x.WifiCaps, c)
-			x.WifiCaps = c
-		}
 	}
 	if ap != nil {
 		prev := snap
@@ -436,11 +414,7 @@ func main() {
 			if *apply {
 				shapeReconcile(ap, s)
 				minRSSIKick(ap.Kick, s)
-				if ap.IsAirPort() {
-					airportSteerPass(ap, s)
-				} else {
-					roamAssist(ap, s)
-				}
+				roamAssist(ap, s)
 			}
 			f := s.Fields(prev, info, radioCaps)
 			scans.fields(f, s, info)
@@ -529,7 +503,7 @@ func main() {
 	x.RestoreFromMgmtCfg()
 	ledCfgPath = filepath.Join(*stateDir, "system_cfg.txt")
 	if ap != nil && *apply {
-		if ap.IsLocal() && !ap.IsAirPort() {
+		if ap.IsLocal() {
 			activityLEDs, err = openwrt.NewLEDActivity(*stateDir)
 			if err != nil {
 				log.Printf("LED activity: %v", err)
@@ -544,14 +518,13 @@ func main() {
 			log.Printf("LED activity blackout requires a local AP")
 		}
 		ledUpdate(ap, x) // flashing white until the controller answers
-		airportBlocked = x.S.Blocked
 	}
-	if ap != nil && !ap.IsAirPort() && *apply && *ftOn && *apAddr == "local" {
+	if ap != nil && *apply && *ftOn && *apAddr == "local" {
 		loadFTPeers(filepath.Join(*stateDir, "ft_peers.json"))
 		startFT(ap, *ftVerbose)
 		defer closeFT()
 	}
-	if ap != nil && !ap.IsAirPort() && *apply {
+	if ap != nil && *apply {
 		loadACS(filepath.Join(*stateDir, "auto_channel.json"))
 	}
 	if ap != nil && !*telemetryOnly {
@@ -601,8 +574,7 @@ func main() {
 			writeRuntimeStatus()
 		}
 		informDuration := time.Since(cycleStart)
-		airportBlocked = x.S.Blocked
-		if ap != nil && !ap.IsAirPort() && *apply && time.Since(lastFT) >= 15*time.Second {
+		if ap != nil && *apply && time.Since(lastFT) >= 15*time.Second {
 			lastFT = time.Now()
 			if updateFTPeers(scans.siblingFT()) {
 				log.Printf("FT: the other APs of a WLAN offer fast roaming for other key types than this AP: planning again")
@@ -610,15 +582,15 @@ func main() {
 			}
 			syncFT(ap)
 		}
-		if ap != nil && !ap.IsAirPort() && *apply && ok && !next.ServerTime.IsZero() && time.Since(clockChecked) >= time.Minute {
+		if ap != nil && *apply && ok && !next.ServerTime.IsZero() && time.Since(clockChecked) >= time.Minute {
 			clockChecked = time.Now()
 			checkClock(ap, &clockGuard, next.ServerTime)
 		}
-		if ap != nil && !ap.IsAirPort() && *apply && !replanAt.IsZero() && time.Now().After(replanAt) {
+		if ap != nil && *apply && !replanAt.IsZero() && time.Now().After(replanAt) {
 			replanAt = time.Time{}
 			syncAP(ap, filepath.Join(*stateDir, "system_cfg.txt"), *apply, api, base, x.S.InformURL, x.S.Blocked)
 		}
-		if ap != nil && !ap.IsAirPort() && *apply && time.Since(acsChecked) >= time.Minute {
+		if ap != nil && *apply && time.Since(acsChecked) >= time.Minute {
 			acsChecked = time.Now()
 			if checkACS(ap) {
 				syncAP(ap, filepath.Join(*stateDir, "system_cfg.txt"), *apply, api, base, x.S.InformURL, x.S.Blocked)
@@ -641,18 +613,13 @@ func main() {
 			lastBan = time.Time{} // a wifi reload drops hostapd's bans
 			scans.rrmSoon()       // ... and its neighbour lists
 		}
-		if ap != nil && *apply && ap.IsAirPort() {
-			airportKeep(ap)
-		}
 		if ap != nil && *apply {
 			ledUpdate(ap, x)
 			if *backgroundScan && (!ap.IsLocal() || !belowAvailableMemory(*scanMinMemory)) {
 				scans.background(ap)
 			}
 		}
-		if ap != nil && *apply && ap.IsAirPort() {
-			syncAirPortACL(ap, false) // the blocked list changed (or nothing to do)
-		} else if ap != nil && *apply && len(x.S.Blocked) > 0 && time.Since(lastBan) >= openwrt.BanTime/3 {
+		if ap != nil && *apply && len(x.S.Blocked) > 0 && time.Since(lastBan) >= openwrt.BanTime/3 {
 			if err := ap.EnforceBlocked(x.S.Blocked); err != nil {
 				log.Printf("blocked clients: %v", err)
 			} else {
@@ -987,12 +954,6 @@ func syncACLs(ap *openwrt.Client, r translate.Result, blocked []string) {
 const portProfilesPending = "PORT PROFILES: controller settings received; Ethernet profiles are pending"
 
 func syncAP(ap *openwrt.Client, cfgPath string, apply bool, api *unifiapi.Client, base unifiapi.Health, informURL string, blocked []string) {
-	if ap.IsAirPort() {
-		// no uci here, and none of the other syncs (users, guest, steering,
-		// limits, mesh, SNMP, schedules) has an AirPort version
-		syncAirPort(ap, cfgPath, apply)
-		return
-	}
 	if currentStatus != nil {
 		currentStatus.PortProfilesPending = false
 	}
@@ -1212,293 +1173,6 @@ func syncAP(ap *openwrt.Client, cfgPath string, apply bool, api *unifiapi.Client
 	}
 }
 
-// airportCfgPath and airportApply: what syncAirPort last ran with, to run it
-// again when the base station comes back from a reboot (waitForAP).
-var (
-	airportCfgPath string
-	airportApply   bool
-	// what the last apply asked for, and when it was last looked at (airportKeep)
-	airportVAPs    []openwrt.AirPortVAP // with their MAC filter, isolation and power
-	airportUplink5 int
-	airportUpIf    string // the mesh uplink's interface the VLANs were made on
-	airportChecked time.Time
-	// what the controller asked for before the daemon's own choices (schedules,
-	// automatic channels), and the schedule answer the VAPs were made for
-	airportWanted   translate.Wanted
-	airportSchedKey string
-	// the controller's blocked clients (set on every pass of the main loop) and
-	// the list the driver ACLs were last synced with
-	airportBlocked []string
-	airportACLKey  string
-	airportACLDone bool
-	// the download caps of the last apply (pf altq), and whether the unit may
-	// have a ruleset of ours loaded (so an empty list still has to run once)
-	// and the isolated VAPs of the last apply (pf block, same ruleset)
-	airportLimits  []openwrt.PFLimit
-	airportIso     []openwrt.PFIso
-	airportGuest   openwrt.PFGuest // the guest VAPs' policy (same ruleset)
-	airportPFTouch bool
-)
-
-// syncAirPortPF makes pf cap and isolate the VAPs of the last apply as the controller's
-// rate limits say. It runs after the Wi-Fi apply (an altq needs its interface)
-// and from airportKeep, which also notices a VAP that was made again (its
-// queue is gone: the script finds the VAP without its marker and loads again).
-// With nothing to cap and no ruleset of ours it makes no call.
-func syncAirPortPF(ap *openwrt.Client, first bool) {
-	if !airportApply || (len(airportLimits) == 0 && len(airportIso) == 0 && !airportPFTouch && !first) {
-		return
-	}
-	airportPFTouch = len(airportLimits) > 0 || len(airportIso) > 0
-	lines, err := ap.SyncAirPortPF(airportLimits, airportIso, openwrt.AirPortVAPNames(airportVAPs), airportGuest)
-	for _, l := range lines {
-		log.Printf("  airport: %s", l)
-	}
-	if err != nil {
-		log.Printf("LIMITS FAILED: %v", err)
-	}
-}
-
-// syncAirPortNets checks, while a VLAN WLAN exists, that vlanN is still on the
-// uplink and every VAP is in its bridge: the unit's boot script can make the
-// mesh uplink again, and vlanN loses its parent. The script prints nothing when
-// all is as wanted, so the call is cheap; a repair is logged.
-func syncAirPortNets(ap *openwrt.Client) {
-	if !airportApply || !openwrt.HasVLAN(airportVAPs) {
-		return
-	}
-	lines, err := ap.SyncAirPortNets(airportVAPs)
-	for _, l := range lines {
-		log.Printf("  airport: %s", l)
-	}
-	if err != nil {
-		log.Printf("NET FAILED: %v", err)
-	}
-}
-
-// syncAirPortACL brings the driver ACL of every VAP of the last apply to the
-// WLAN's MAC filter plus the blocked clients. Without force it does nothing
-// while the blocked list is the one last synced (the script itself is cheap
-// and idempotent, so airportKeep forces it once a minute). A failure is
-// logged and not retried until then.
-func syncAirPortACL(ap *openwrt.Client, force bool) {
-	if !airportApply || len(airportVAPs) == 0 {
-		return
-	}
-	key := strings.Join(airportBlocked, " ")
-	if !force && airportACLDone && key == airportACLKey {
-		return
-	}
-	airportACLKey, airportACLDone = key, true
-	lines, err := ap.SyncAirPortACL(airportVAPs, airportBlocked)
-	for _, l := range lines {
-		log.Printf("  airport: %s", l)
-	}
-	if err != nil {
-		log.Printf("ACL FAILED: %v", err)
-	}
-}
-
-// airportKeep applies again when the unit no longer runs what the last apply
-// asked for: its boot script takes the 5 GHz VAPs down around a change of the
-// mesh uplink (they share the radio), the uplink can move to another channel,
-// and a hostapd can die. Looked at once a minute.
-func airportKeep(ap *openwrt.Client) {
-	if !airportApply || airportCfgPath == "" || time.Since(airportChecked) < time.Minute {
-		return
-	}
-	now := time.Now()
-	airportChecked = now
-	// a WLAN schedule boundary has passed (in memory: no call to the unit)
-	if _, _, key := openwrt.AirPortSchedule(airportWanted, now); key != airportSchedKey {
-		log.Printf("airport: a WLAN schedule boundary has passed: applying again")
-		syncAirPort(ap, airportCfgPath, true)
-		return
-	}
-	snap, err := ap.Collect()
-	if err != nil {
-		return
-	}
-	why := ""
-	if c := snap.UplinkChannel("na"); c != airportUplink5 {
-		why = fmt.Sprintf("the 5 GHz uplink went from channel %d to %d", airportUplink5, c)
-	}
-	// the uplink is there under another name, or has come up where there was none
-	// (a VLAN WLAN waits for it): the VLANs have to be planned again. An uplink
-	// that is gone is not acted on: it comes back, and the net check below
-	// repairs vlanN then.
-	if u := snap.UplinkIface(); why == "" && u != "" && u != airportUpIf {
-		why = fmt.Sprintf("the mesh uplink is %q, was %q", u, airportUpIf)
-	}
-	for _, v := range airportVAPs {
-		if snap.APVAP(v.Name) == nil {
-			why = v.Name + " is not running"
-			break
-		}
-	}
-	if why == "" {
-		// an automatic channel that is due for a second look (an idle radio, the
-		// hold time over, a fresh scan) or has no choice yet and now has a scan
-		why = airportChans.Reconsider(airportWanted, snap, scans.source, airportUplink5, now)
-	}
-	if why == "" {
-		syncAirPortNets(ap)
-		syncAirPortACL(ap, true)
-		syncAirPortPF(ap, false)
-		return
-	}
-	log.Printf("airport: %s: applying again", why)
-	syncAirPort(ap, airportCfgPath, true)
-}
-
-// syncAirPort gives an AirPort base station the controller's Wi-Fi: one hostapd
-// per WLAN per radio (openwrt.AirPortVAPs), applied with -apply and only logged
-// otherwise. There is no timed rollback: the VAPs never touch the uplink or the
-// bridge's other members, so a bad Wi-Fi config cannot cut the daemon off.
-func syncAirPort(ap *openwrt.Client, cfgPath string, apply bool) {
-	airportCfgPath, airportApply = cfgPath, apply
-	scans.setApply(apply)
-	cfg, err := os.ReadFile(cfgPath)
-	if err != nil {
-		log.Printf("plan: %v", err)
-		return
-	}
-	snap, err := ap.Collect()
-	if err != nil {
-		log.Printf("plan: reading the AP: %v", err)
-		return
-	}
-	parsed := translate.ParseCfg(string(cfg))
-	// An empty or cut-short file is not "no WLANs": applying it would take
-	// every WLAN off the air (it happened, with a config truncated by a full
-	// disk). The controller's config always has its radio sections.
-	hasRadio := false
-	for k := range parsed {
-		if strings.HasPrefix(k, "radio.") && strings.HasSuffix(k, ".phyname") {
-			hasRadio = true
-			break
-		}
-	}
-	if !hasRadio {
-		log.Printf("plan: %s has no radio section (empty or truncated?): nothing applied", cfgPath)
-		return
-	}
-	// The schedules and the automatic channels are the daemon's own (airport_*.go
-	// in internal/openwrt); a log-only run does not remember a channel it did not use.
-	chans := &airportChans
-	if !apply {
-		chans = nil
-	}
-	plan := openwrt.PlanAirPort(parsed, snap, time.Now(), chans, scans.source)
-	vaps, uplink5 := plan.VAPs, plan.Uplink5
-	mode := "log-only, not applied"
-	if apply {
-		mode = "applying"
-	}
-	log.Printf("PLAN (%s): %d VAP(s)", mode, len(vaps))
-	for _, v := range vaps {
-		log.Printf("  vap %s", v)
-	}
-	for _, n := range plan.Notes {
-		log.Printf("  note: %s", n)
-	}
-	for _, n := range airportSteerSetup(parsed, string(cfg)) {
-		log.Printf("  note: %s", n)
-	}
-	limits, notes := openwrt.AirPortLimits(translate.QoSLimits(parsed), vaps)
-	for _, n := range notes {
-		log.Printf("  note: %s", n)
-	}
-	iso, isoNotes := openwrt.AirPortIsolation(vaps)
-	for _, n := range isoNotes {
-		log.Printf("  note: %s", n)
-	}
-	guest, guestNotes, err := openwrt.AirPortGuest(vaps, translate.GuestPolicy(parsed))
-	if err != nil {
-		// the planner already left such a WLAN off: this is a bug, not a policy
-		log.Printf("GUEST POLICY: %v: guest VAPs not applied", err)
-		return
-	}
-	for _, n := range guestNotes {
-		log.Printf("  note: %s", n)
-	}
-	syncAirPortUplink(ap, parsed, apply)
-	if !apply {
-		if len(limits) > 0 {
-			log.Printf("LIMITS (log-only): %+v", limits)
-		}
-		if len(iso) > 0 {
-			log.Printf("ISOLATION (log-only): %+v", iso)
-		}
-		return
-	}
-	airportLimits, airportIso, airportGuest = limits, iso, guest
-	airportWanted, airportSchedKey = plan.Wanted, plan.SchedKey
-	airportVAPs, airportUplink5, airportUpIf, airportChecked = vaps, uplink5, plan.UpIf, time.Now()
-	lines, err := ap.ApplyAirPort(vaps)
-	for _, l := range lines {
-		log.Printf("  airport: %s", l)
-	}
-	if err != nil {
-		log.Printf("APPLY FAILED: %v", err)
-		return
-	}
-	snap, err = ap.Collect()
-	if err != nil {
-		log.Printf("after apply: reading the AP: %v", err)
-		return
-	}
-	up := 0
-	var down []string
-	for _, v := range vaps {
-		if snap.APVAP(v.Name) != nil {
-			up++
-		} else {
-			down = append(down, v.Name)
-		}
-	}
-	scans.setSnap(snap) // the new VAPs get their neighbour lists on this loop, not the next inform's
-	scans.rrmSoon()
-	log.Printf("after apply: %d of %d wanted VAP(s) running", up, len(vaps))
-	if len(down) > 0 {
-		log.Printf("  not running: %v", down)
-	}
-	syncAirPortACL(ap, true) // new VAPs have an empty driver ACL
-	syncAirPortPF(ap, true)
-}
-
-// syncAirPortUplink keeps the unit's wpa.conf (the mesh uplink's key, read by its
-// boot script at the next join) in step with the controller's mesh settings.
-// Log-only it says what it would do; neither the passphrase nor the key is ever
-// logged.
-func syncAirPortUplink(ap *openwrt.Client, cfg translate.Cfg, apply bool) {
-	if !apply {
-		text, note, err := openwrt.AirPortUplinkConf(cfg)
-		switch {
-		case err != nil:
-			log.Printf("UPLINK (log-only): credentials refused: %v", err)
-		case text == "":
-			log.Printf("  note: %s", note)
-		default:
-			log.Printf("UPLINK (log-only): would keep the mesh uplink credentials of %q in wpa.conf", cfg["mesh.essid"])
-		}
-		return
-	}
-	lines, note, err := ap.SyncAirPortUplink(cfg)
-	if note != "" {
-		log.Printf("  note: %s", note)
-	}
-	for _, l := range lines {
-		log.Printf("  airport: %s", l)
-	}
-	if err != nil {
-		log.Printf("UPLINK FAILED: %v", err)
-	}
-}
-
-// appliedMsg is the log line once an apply is committed (how: see
-// openwrt.Client.Apply).
-
 // waitWifiHealth polls WifiHealth until all radios are healthy or retries run
 // out. Unstarted sibling BSSes on a DFS radio stay in wait so the loop rides
 // out a 60 s CAC and judges them once on the air; if only DFS-waiting siblings
@@ -1613,10 +1287,6 @@ func runAction(ap *openwrt.Client, x *device.Session, a string) {
 	}
 	if mac, ok := strings.CutPrefix(a, "unblock:"); ok {
 		log.Printf("UNBLOCK: %s", mac)
-		if ap.IsAirPort() {
-			syncAirPortACL(ap, false) // the list in x.S.Blocked no longer has it
-			return
-		}
 		if err := ap.Unblock([]string{mac}); err != nil {
 			log.Printf("unblock: %v", err)
 		}
@@ -1647,10 +1317,6 @@ func runAction(ap *openwrt.Client, x *device.Session, a string) {
 		}
 	case "block":
 		log.Printf("BLOCK: %d client(s) blocked: %v", len(x.S.Blocked), x.S.Blocked)
-		if ap.IsAirPort() {
-			syncAirPortACL(ap, false)
-			break
-		}
 		if err := ap.EnforceBlocked(x.S.Blocked); err != nil {
 			log.Printf("block: %v", err)
 		}
@@ -1674,13 +1340,6 @@ func waitForAP(ap *openwrt.Client, x *device.Session) {
 			log.Printf("AP back after reboot (uptime %ds)", s.Uptime)
 			x.Boot = time.Now().Add(-time.Duration(s.Uptime) * time.Second)
 			ledUpdate(ap, x)
-			if ap.IsAirPort() {
-				// the VAPs and their files were in RAM: bring them back
-				if airportCfgPath != "" {
-					syncAirPort(ap, airportCfgPath, airportApply)
-				}
-				return
-			}
 			if guestCfgPath != "" {
 				syncGuest(ap, guestCfgPath, true)
 			}
@@ -2388,10 +2047,10 @@ func minRSSIKick(kick func(mac string) error, s *openwrt.Snapshot) {
 }
 
 // apTarget is how to reach the AP named by -ap and its companion flags.
-func apTarget(addr, user, key, knownHosts, platform, pwFile string) openwrt.Target {
-	t, err := openwrt.NewTarget(addr, user, key, knownHosts, platform, pwFile)
+func apTarget(addr, user, key, knownHosts, pwFile string) openwrt.Target {
+	t, err := openwrt.NewTarget(addr, user, key, knownHosts, pwFile)
 	if err != nil {
-		log.Fatalf("-ap-platform / -ap-password-file: %v", err)
+		log.Fatalf("-ap-password-file: %v", err)
 	}
 	return t
 }

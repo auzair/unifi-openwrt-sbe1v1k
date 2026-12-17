@@ -71,4 +71,4 @@ Fork integration sources (GPL-2.0-or-later unless a retained source header says 
 - aidanrigoni/unifi-openwrt, revision 6ca52f6a1962ce7be67c3a48136cae4b625c91bb
 - rbferreira/unifi-openwrt, revision 39a967e9d0fddbe4a3f77fca1ce67a76b5d5d14e
 See docs/fork-integration.md for provenance, overlaps and integration changes.
-Original source copyright notices are retained, including the AirPort compatibility kit.
+Original source copyright notices are retained.
