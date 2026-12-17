@@ -24,6 +24,10 @@ This fork combines the outstanding work reviewed from mucnet, girthub,
 aidanrigoni and rbferreira. [Provenance and integration notes](docs/fork-integration.md)
 record the pinned source commits, overlaps and validation limits.
 
+On `develop`, Mesh Connect waits for all wired `br-lan` members to lose link
+for 20 seconds. A connected LAN client can prevent wireless failover.
+Mesh Parent and ordinary wired operation are independent of this check.
+
 | Feature | `main` | `develop` |
 | --- | --- | --- |
 | Measured Askey telemetry, WAN LLDP, 4×4 5/6 GHz and Ethernet capabilities | Enabled | Enabled |
@@ -31,7 +35,7 @@ record the pinned source commits, overlaps and validation limits.
 | `uow -doctor`, `-status`, `-temperature`, optional LuCI diagnostics | Available | Available |
 | IPv6 controller addresses | Supported | Supported |
 | LAN discovery for adoption | Off by default | Off by default |
-| Stable port numbering and legacy-switch telemetry | Available | Available |
+| Stable port numbering and per-port Ethernet telemetry | Available | Available |
 | UniFi configuration, port VLANs, RADIUS, guest portal, mesh, FT relay and LED/SNMP control | Rejected | Explicit opt-in |
 | Persistent provisioning rollback and boot recovery | Inactive | Required for OpenWrt apply |
 

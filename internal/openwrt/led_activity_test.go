@@ -15,7 +15,7 @@ func activityFixture(t *testing.T) *LEDActivity {
 	state := filepath.Join(t.TempDir(), "activity.json")
 	for name, values := range map[string]map[string]string{
 		"green:system": {"trigger": "[none] timer", "brightness": "1"},
-		"green:lan1":   {"trigger": "none [switch0]", "brightness": "1", "port_mask": "0x04", "speed_mask": "0x02", "mode": "link", "max_brightness": "1", "delay_on": "0", "delay_off": "0"},
+		"green:lan1":   {"trigger": "none [netdev]", "brightness": "1", "device_name": "lan1", "link": "1", "rx": "1", "max_brightness": "1", "delay_on": "0", "delay_off": "0"},
 		"green:usb":    {"trigger": "none [usbport]", "brightness": "1", "ports/usb1-port1": "1", "max_brightness": "255", "delay_on": "0", "delay_off": "0"},
 		"green:other":  {"trigger": "none [unknown]", "brightness": "1"},
 	} {
@@ -47,8 +47,8 @@ func TestLEDLocateFromBlackout(t *testing.T) {
 	if err := a.Restore(); err != nil {
 		t.Fatal(err)
 	}
-	assertLED(t, a, "green:lan1", "trigger", "switch0")
-	assertLED(t, a, "green:lan1", "port_mask", "0x04")
+	assertLED(t, a, "green:lan1", "trigger", "netdev")
+	assertLED(t, a, "green:lan1", "device_name", "lan1")
 	assertLED(t, a, "green:usb", "trigger", "usbport")
 	assertLED(t, a, "green:usb", "brightness", "1")
 }
@@ -66,7 +66,7 @@ func TestLEDLocateSelectionChange(t *testing.T) {
 	if err := a.Restore(); err != nil {
 		t.Fatal(err)
 	}
-	assertLED(t, a, "green:lan1", "trigger", "switch0")
+	assertLED(t, a, "green:lan1", "trigger", "netdev")
 }
 
 func assertLED(t *testing.T, a *LEDActivity, name, attr, want string) {
@@ -89,7 +89,7 @@ func TestLEDActivityBlackoutRestore(t *testing.T) {
 	assertLED(t, a, "green:usb", "brightness", "0")
 	// Repeated blackout must not capture the already-dark state.
 	_ = a.Blackout("all", "")
-	if err := ledWrite(filepath.Join(a.root, "green:lan1", "port_mask"), "0"); err != nil {
+	if err := ledWrite(filepath.Join(a.root, "green:lan1", "device_name"), "wan"); err != nil {
 		t.Fatal(err)
 	}
 	if err := ledWrite(filepath.Join(a.root, "green:usb", "ports/usb1-port1"), "0"); err != nil {
@@ -100,8 +100,8 @@ func TestLEDActivityBlackoutRestore(t *testing.T) {
 	if err := a.Restore(); err != nil {
 		t.Fatal(err)
 	}
-	assertLED(t, a, "green:lan1", "trigger", "switch0")
-	assertLED(t, a, "green:lan1", "port_mask", "0x04")
+	assertLED(t, a, "green:lan1", "trigger", "netdev")
+	assertLED(t, a, "green:lan1", "device_name", "lan1")
 	assertLED(t, a, "green:lan1", "brightness", "1")
 	assertLED(t, a, "green:usb", "trigger", "usbport")
 	assertLED(t, a, "green:usb", "ports/usb1-port1", "1")

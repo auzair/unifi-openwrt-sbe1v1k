@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -126,10 +125,7 @@ func (cl *Client) Apply(ops []translate.Op, ll LiveLists, rollback time.Duration
 	return id, how, nil
 }
 
-// wifiReload is an apply's Wi-Fi reload: the scan interface may sit on a
-// radio that gets an AP now; usually it is not there (set -e: iw's ENODEV
-// must not stop us).
-const wifiReload = "iw dev " + ScanIface + " del 2>/dev/null || true; wifi reload"
+const wifiReload = "wifi reload"
 
 // liveApplyScript is applyScript for a plan of MAC filter changes only
 // (LiveACL): the same backup, rollback timer and commit, with liveBlock in
@@ -548,10 +544,6 @@ true`
 
 // Features reports what the AP's hostapd supports, plus its radios.
 func (cl *Client) Features() translate.Features {
-	return cl.FeaturesForModel(0, "")
-}
-
-func (cl *Client) FeaturesForModel(rear int, uplink string) translate.Features {
 	out, _ := cl.Run(featureScript)
 	has := map[string]bool{}
 	for _, l := range strings.Fields(string(out)) {
@@ -560,56 +552,8 @@ func (cl *Client) FeaturesForModel(rear int, uplink string) translate.Features {
 	f := translate.Features{K: has["11k"], V: has["11v"], R: has["11r"], MeshDownlink: has["mesh-downlink"]}
 	if snap, err := cl.Collect(); err == nil {
 		f.Phys, f.Sections, f.TxPower = snap.RadioNames(), snap.RadioSections(), snap.RadioTxPower()
-		if p := snap.gatewayPort(); p != nil && p.Switch != "" && len(p.SwitchCPU) == 1 {
-			f.LegacyVLANPaths = map[string]string{}
-			f.LegacySwitch, f.LegacyCPU, f.LegacyUplink = p.Switch, p.SwitchCPUPort, p.SwitchPort
-			f.LegacyCPUDevice, f.LegacyNativeVLAN, f.LegacySlots = p.SwitchCPU[0], p.SwitchNativeVLAN, p.SwitchVLANSlots
-			f.LegacyPorts = p.SwitchVLANPorts
-			snap.UplinkName, snap.RearUplink = uplink, rear
-			if reported := snap.uplinkPort(); reported != nil && reported.Switch == p.Switch && reported.SwitchPort == p.SwitchPort {
-				f.LegacyDownlinks = map[int]int{}
-				for _, np := range snap.numberedPorts() {
-					port := np.port
-					if port.Switch == p.Switch && port.SwitchPort != p.SwitchCPUPort && port.SwitchPort != p.SwitchPort {
-						f.LegacyDownlinks[np.idx] = port.SwitchPort
-					}
-				}
-			}
-			if help, err := cl.Run("swconfig dev " + shQuote(p.Switch) + " help"); err == nil && strings.Contains(string(help), ": vid (") {
-				fields := strings.Fields(string(help))
-				for i, token := range fields {
-					if token == "vlans:" && i+1 < len(fields) {
-						f.LegacyCapacity, _ = strconv.Atoi(fields[i+1])
-						break
-					}
-				}
-			}
-			for _, vid := range p.SwitchTrunkVLANs {
-				id := strconv.Itoa(vid)
-				f.LegacyVLANPaths[id] = p.SwitchCPU[0] + "." + id
-			}
-		}
 	}
 	return f
-}
-
-// VerifySwitch independently reads the active PVID on each profiled jack.
-func (cl *Client) VerifySwitch(check translate.SwitchVerification, live translate.Features) error {
-	if check.Name == "" || live.LegacySwitch != check.Name {
-		return fmt.Errorf("legacy switch could not be verified after reload")
-	}
-	for slot, want := range check.Slots {
-		if !translate.SameSwitchPorts(live.LegacyPorts[slot], want) {
-			return fmt.Errorf("switch VLAN slot %d membership differs after reload", slot)
-		}
-	}
-	for port, want := range check.PVID {
-		out, err := cl.Run(fmt.Sprintf("swconfig dev %s port %d get pvid", shQuote(check.Name), port))
-		if err != nil || strings.TrimSpace(string(out)) != strconv.Itoa(want) {
-			return fmt.Errorf("switch port %d PVID differs after reload", port)
-		}
-	}
-	return nil
 }
 
 // RecoveryReady checks prerequisites before any management subsystem starts.

@@ -26,7 +26,6 @@ func (cl *Client) Dump() ([]byte, error) {
 // key becomes "REDACTED", so a field this list does not know (a Wi-Fi
 // password, a note, a name) never leaves the AP. Numbers and booleans stay.
 var dumpKeep = map[string][]string{
-	"switchmeta": {"device", "role"},
 	"board": {"kernel", "system", "model", "board_name", "rootfs_type", "distribution", "version",
 		"firmware_url", "revision", "target", "description", "builddate"},
 	"iface": {"phy", "mode", "country", "htmode", "htmodes", "hwmode", "hwmodes", "hwmodes_text",
@@ -41,7 +40,7 @@ var dumpKeep = map[string][]string{
 // dumpJSON: the sections that hold JSON. One that does not parse is dropped
 // whole, because free text cannot be scrubbed safely.
 var dumpJSON = map[string]bool{"board": true, "info": true, "iface": true, "assoc": true,
-	"hostapd": true, "txpw": true, "wstatus": true, "lldp": true, "switchmeta": true, "wlancaps": true}
+	"hostapd": true, "txpw": true, "wstatus": true, "lldp": true, "wlancaps": true}
 
 var (
 	macRE  = regexp.MustCompile(`(?i)\b[0-9a-f]{2}(:[0-9a-f]{2}){5}\b`)
@@ -71,7 +70,7 @@ func Scrub(out []byte) []byte {
 		switch {
 		case dumpJSON[kind]:
 			b.Write(s.json(kind, body))
-		case kind == "fdb" || kind == "brfdb":
+		case kind == "fdb":
 			b.WriteString(s.fdb(string(body)))
 		default:
 			b.WriteString(s.text(string(body)))

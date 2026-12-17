@@ -38,7 +38,7 @@ function make(name, response, fail=false) {
     assert.equal(values.apply.readonly, false);
     assert.equal(values.portal_listen.readonly, false);
     assert.deepEqual(values.mesh_downlink.dependencies, [{telemetry_only:'0', mesh_uplink:'0'}]);
-	assert.ok(values.ssh_port && values.locate_beep && values.profile_caps && values.ft_verbose);
+	assert.ok(values.ssh_port && values.led_locate && values.profile_caps && values.ft_verbose);
 	assert.equal(values.wlan_vlan_map.rows, 7);
 	const status = make('status', {status:JSON.stringify({running:true,adopted:true,provisioning:'preview',updated:new Date().toISOString(),system_uptime_seconds:47898})});
 	const rendered = JSON.stringify(status.render(await status.load()));

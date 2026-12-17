@@ -64,6 +64,9 @@ type Client struct {
 
 func NewClient(t Target) *Client { return &Client{t: t} }
 
+// IsLocal reports whether the daemon runs on the AP itself.
+func (cl *Client) IsLocal() bool { return cl.t.Addr == "local" }
+
 func (cl *Client) conn() (*ssh.Client, error) {
 	if cl.c != nil {
 		return cl.c, nil
@@ -146,7 +149,6 @@ echo "=== route"; ip route show default
 echo "=== cpu"; head -1 /proc/stat
 echo "=== arp"; cat /proc/net/arp
 for i in $(ubus call iwinfo devices | jsonfilter -e '@.devices[*]'); do
-  case $i in uowscan*) continue;; esac
   p=$(cat /sys/class/net/$i/phy80211/name 2>/dev/null)
   info=$(ubus call iwinfo info "{\"device\":\"$i\"}")
   echo "=== iface $i $p"; printf '%s\n' "$info"
@@ -177,23 +179,6 @@ for e in $(ls /sys/class/net); do
   echo "=== linkmodes $e"; ethtool $e 2>/dev/null | sed -n '/Supported link modes:/,/Supported pause frame use:/p'
 done
 echo "=== fdb"; hexdump -v -e '6/1 "%02x" 1/1 " %u" 1/1 " %u" 1/4 " %u" 1/1 " %u" 3/1 "" "\n"' /sys/class/net/br-lan/brforward 2>/dev/null
-sws=$(command -v swconfig >/dev/null 2>&1 && swconfig list 2>/dev/null | awk '/^Found: / {print $2}')
-if [ -n "$sws" ]; then
-  echo "=== switchmeta"; jsonfilter -i /etc/board.json -e '@.switch' 2>/dev/null
-  for sw in $sws; do
-    echo "=== swconfig $sw"
-    swconfig dev "$sw" show 2>/dev/null | awk '/^[[:space:]]*(Port [0-9]+:|VLAN [0-9]+:|link:|pvid:|vid:|ports:|RxGoodByte[[:space:]]*:|TxByte[[:space:]]*:|arl_table:)/'
-  done
-  # The VLAN of a wired client: the bridge port (<cpu>.<vid>) it was learned on.
-  # br-lan's forwarding database is the "fdb" section above.
-  for f in /sys/class/net/*/brforward; do
-    [ -e "$f" ] || continue
-    b=${f%/brforward}; b=${b##*/}
-    echo "=== brif $b"; for i in /sys/class/net/$b/brif/*; do [ -e "$i/port_no" ] && printf '%s %s\n' "$(cat "$i/port_no")" "${i##*/}"; done
-    [ "$b" = br-lan ] && continue
-    echo "=== brfdb $b"; hexdump -v -e '6/1 "%02x" 1/1 " %u" 1/1 " %u" 1/4 " %u" 1/1 " %u" 3/1 "" "\n"' "$f" 2>/dev/null
-  done
-fi
 echo "=== lldp"; lldpctl -f json0 2>/dev/null || true
 echo "=== lan"; (ip -4 addr show br-lan.1 2>/dev/null; ip -4 addr show br-lan); cat /sys/class/net/br-lan/address
 `
@@ -298,18 +283,7 @@ type Port struct {
 	FullDuplex, Up   bool
 	RxBytes, TxBytes int64
 	RxPkts, TxPkts   int64
-	BridgePort       int    // port number in br-lan, 0 = not a br-lan member
-	Switch           string // swconfig switch, empty for Linux interfaces
-	SwitchPort       int
-	SwitchMACs       []string       // learned addresses; age and VLAN are not exported by all drivers
-	SwitchVLAN       int            // sole untagged VLAN, zero if ambiguous
-	SwitchCPU        []string       // Linux interfaces facing the hardware switch
-	SwitchCPUPort    int            // hardware port number when there is exactly one CPU port
-	SwitchNativeVLAN int            // untagged PVID confirmed on this jack and tagged at CPU
-	SwitchVLANSlots  map[int]int    // live table slot -> VLAN ID
-	SwitchVLANPorts  map[int]string // live table slot -> port memberships
-	SwitchTrunkVLANs []int          // VLANs tagged on both this jack and the sole CPU port
-	SwitchMACVLAN    map[string]int // VLAN of a learned address, from the bridge FDB of <cpu>.<vid>
+	BridgePort       int // port number in br-lan, 0 = not a br-lan member
 }
 
 // parseLinkModes translates ethtool's supported Ethernet modes into the
@@ -471,7 +445,6 @@ func parseSnapshot(out []byte, now time.Time, includeIdle bool) (*Snapshot, erro
 		}
 	}
 	s.FDB = parseFDB(secs.get("fdb"))
-	s.Ports = withLegacySwitches(s.Ports, secs)
 	s.LLDP = parseLLDP(secs.get("lldp"))
 	// Group interfaces into radios: one radio per wifi-device when the
 	// status names the interface's wifi-device, else one per phy. A

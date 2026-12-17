@@ -2,9 +2,9 @@
 
 # Checking Client Activity and neighbours on a running AP
 
-Run `INTERVAL=300 sh tools/check-link.sh switch switch0 1` for a five-minute
-sample on a legacy switch (replace both identifiers with the actual uplink).
-Use `netdev DEVICE` on a device with a dedicated Ethernet uplink. The script
+Run `INTERVAL=300 sh tools/check-link.sh netdev wan` for a five-minute
+sample of the uplink. Substitute `lan1`, `lan2` or `lan3` to measure a
+downlink. The script
 runs on demand and writes no history. It reads LLDP and the hostapd neighbour
 lists without starting a wireless scan.
 

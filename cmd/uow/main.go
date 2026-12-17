@@ -63,9 +63,6 @@ func main() {
 	if os.Getenv("GOGC") == "" {
 		debug.SetGCPercent(25)
 	}
-	if len(os.Args) > 1 && os.Args[1] == "wire-probe" {
-		os.Exit(wireProbe(os.Args[2:]))
-	}
 	informURL := flag.String("url", "http://192.168.1.1:8080/inform", "controller inform URL (IP literal host)")
 	console := flag.String("console", "192.168.1.1", "console host for read-only health checks")
 	macStr := flag.String("mac", "02:6f:77:72:74:01", "device MAC: made-up (02:...) without -ap; with -ap it must equal the AP's br-lan MAC")
@@ -78,10 +75,9 @@ func main() {
 	wifiCaps := flag.Int("wifi-caps", 0, "UNIFI_WIFI_CAP bitmap to claim (131072 = WPA3); only what the AP can do")
 	uplinkName := flag.String("uplink-port", "", "port that is always the uplink (e.g. wan); empty = the port the gateway is behind")
 	flag.BoolVar(&force11k, "force-11k", false, "802.11k on for every WLAN, also when the controller leaves it off (its UI has no switch for it)")
-	flag.BoolVar(&meshUplink, "mesh-uplink", false, "join the site's mesh as a wireless uplink when no cable reaches the gateway (AP-side watcher)")
+	flag.BoolVar(&meshUplink, "mesh-uplink", false, "join the site's mesh as a wireless uplink when no wired br-lan port has link (AP-side watcher)")
 	flag.IntVar(&hwCaps, "hw-caps", 0, "hw_caps to claim (2 = LED colour, 16384 = LED brightness); 0 = the model's")
 	flag.StringVar(&portalListen, "portal-listen", "", "guest portal redirect endpoint (UniFi APs: :8882); empty = off")
-	flag.StringVar(&ledIdle, "led-idle", "", "idle LED effect instead of steady blue: \"rainbow\" (RGB LED rings, daemon on the AP); empty = blue like the UniFi model")
 	flag.StringVar(&ledMapping, "led-mapping", "", "comma-separated LED sysfs names for status and Locate; empty = automatic")
 	flag.StringVar(&ledBlackout, "led-blackout", "", "activity LEDs to turn off with the UniFi LED setting: all or comma-separated sysfs names (local AP only)")
 	flag.StringVar(&ledLocate, "led-locate", "all", "activity LEDs to flash during Locate: all, status (status LEDs only), or comma-separated sysfs names (local AP only)")
@@ -101,7 +97,6 @@ func main() {
 	flag.BoolVar(&applySNMP, "apply-snmp", false, "independently apply controller SNMP settings on the management IPv4 address")
 	flag.BoolVar(&snmpTemperature, "snmp-temperature", false, "expose local temperature JSON through the Net-SNMP extend MIB")
 	stopOnReset := flag.Bool("stop-on-reset", true, "exit after a setdefault (device removed) instead of going pending again")
-	flag.BoolVar(&locateBeepOn, "locate-beep", true, "beep on Locate (APs with a speaker)")
 	stateDir := flag.String("state", "uow-state", "state directory (created mode 700)")
 	healthEvery := flag.Duration("health-every", time.Minute, "health check period")
 	discoveryOn := flag.Bool("discovery", false, "announce this AP on the LAN while it is not adopted, so the UniFi lists it without being given its address (for 15 minutes after the start; the adoption responder then also accepts hosts of the AP's subnet)")
@@ -118,6 +113,9 @@ func main() {
 	capabilities := flag.Bool("capabilities", false, "print this build's supported operating modes and exit")
 	flag.BoolVar(backgroundScan, "bg-scan", true, "alias for -background-scan")
 	flag.Parse()
+	if flag.NArg() != 0 {
+		log.Fatal("unexpected positional argument")
+	}
 	if *capabilities {
 		fmt.Printf("{\"management_build\":%t,\"default_telemetry_only\":true}\n", managementBuild)
 		return
@@ -151,7 +149,6 @@ func main() {
 		apHost = h
 	}
 	uplinkPort = *uplinkName
-	provisioningModel = *modelCode
 	log.SetFlags(log.Ldate | log.Ltime)
 
 	if *listModels {
@@ -193,7 +190,7 @@ func main() {
 			fmt.Println(portProfilesPending)
 		}
 		for _, op := range result.Ops {
-			if result.SwitchCheck != nil && strings.HasPrefix(op.Key, "network.") || strings.HasPrefix(op.Key, "network.uowtrunk") || strings.HasPrefix(op.Key, "network.uowvlan") || strings.HasPrefix(op.Key, "wireless.") && strings.HasSuffix(op.Key, ".network") {
+			if strings.HasPrefix(op.Key, "network.uowvlan") || strings.HasPrefix(op.Key, "wireless.") && strings.HasSuffix(op.Key, ".network") {
 				fmt.Println(op.String())
 			}
 		}
@@ -294,9 +291,6 @@ func main() {
 		refreshPortMapping(snap)
 		if *apAddr == "local" {
 			apHost = snap.IP // keeps the static-IP guard on (planNetwork)
-			if exe, err := os.Executable(); err == nil {
-				meshHelper = exe
-			}
 		}
 	}
 	if err := os.MkdirAll(*stateDir, 0o700); err != nil {
@@ -1004,7 +998,7 @@ func syncAP(ap *openwrt.Client, cfgPath string, apply bool, api *unifiapi.Client
 	sig := netSig(r.Ops)
 	if old, err := os.ReadFile(refused); err == nil && sig != "" && string(old) == sig {
 		for _, op := range r.Ops {
-			if r.SwitchCheck != nil || strings.HasPrefix(op.Key, "network.uow") {
+			if strings.HasPrefix(op.Key, "network.uow") {
 				provisionStatus("previously-refused", len(r.Ops))
 				log.Printf("PROVISIONING BLOCKED: previously refused network changes include WLAN VLAN dependencies")
 				return
@@ -1108,30 +1102,6 @@ func syncAP(ap *openwrt.Client, cfgPath string, apply bool, api *unifiapi.Client
 			}
 		}
 	}
-	if ok {
-		// Confirm that newly provisioned hardware VLANs actually survived the
-		// network reload; controller reachability alone only proves native VLAN.
-		var newVLANs []string
-		for _, op := range r.Ops {
-			if strings.HasPrefix(op.Key, "network.uowtrunk") && strings.HasSuffix(op.Key, ".vid") {
-				newVLANs = append(newVLANs, op.Value)
-			}
-		}
-		if len(newVLANs) > 0 || r.SwitchCheck != nil {
-			live := ap.Features()
-			if check := r.SwitchCheck; check != nil {
-				if err := ap.VerifySwitch(*check, live); err != nil {
-					ok, why = false, err.Error()
-				}
-			}
-			for _, vid := range newVLANs {
-				if live.LegacyVLANPaths[vid] == "" {
-					ok, why = false, "new legacy trunk not confirmed after reload: VLAN "+vid
-					break
-				}
-			}
-		}
-	}
 	if !ok {
 		provisionStatus("rollback", len(r.Ops))
 		// A radio on "auto" whose channel selection failed: the daemon takes
@@ -1201,8 +1171,6 @@ func appliedMsg(id, how string) string {
 	return fmt.Sprintf("apply %s: committed, reloading; %s", id, check)
 }
 
-var provisioningModel string
-
 // Changes left right after a confirmed apply mean the plan was made from a
 // reading of the AP that did not hold (its radios were starting) or that an
 // option does not stick. The first is repaired by planning again a little
@@ -1234,21 +1202,7 @@ func plan(ap *openwrt.Client, cfgPath string) (translate.Result, error) {
 	if err != nil {
 		return translate.Result{}, fmt.Errorf("reading the AP's uci: %w", err)
 	}
-	modelCode := provisioningModel
-	if flag.Lookup("validate").Value.String() != "" {
-		if raw, err := ap.Run("uci -q get unifi-openwrt.main.model"); err == nil && strings.TrimSpace(string(raw)) != "" {
-			modelCode = strings.TrimSpace(string(raw))
-		}
-	}
-	model, known := models.Lookup(modelCode)
-	f := ap.FeaturesForModel(model.RearUplinkPort(), uplinkPort)
-	if known {
-		raw, _ := ap.Run("uci -q get unifi-openwrt.main.legacy_port_profiles || true")
-		f.LegacyProfiles = strings.TrimSpace(string(raw)) == "1"
-	}
-	if raw, err := ap.Run("uci -q get unifi-openwrt.main.legacy_auto_trunk || true"); err == nil {
-		f.LegacyAutoTrunk = strings.TrimSpace(string(raw)) == "1"
-	}
+	f := ap.Features()
 	if raw, err := ap.Run("uci -q get unifi-openwrt.main.wlan_vlan_map || true"); err != nil {
 		return translate.Result{}, fmt.Errorf("reading WLAN mapping: %w", err)
 	} else if len(strings.TrimSpace(string(raw))) > 0 {
@@ -1303,18 +1257,8 @@ func runAction(ap *openwrt.Client, x *device.Session, a string) {
 	case "scan", "spectrum-scan":
 		log.Printf("SCAN: %s requested by the controller (radios leave their channel for a few seconds)", a)
 		scans.start(ap, true, a == "spectrum-scan")
-	case "led:on", "led:off", "locate:off":
+	case "led:on", "led:off", "locate:on", "locate:off":
 		ledUpdate(ap, x)
-	case "locate:on":
-		ledUpdate(ap, x)
-		if !locateBeepOn {
-			break
-		}
-		if ok, err := ap.Beep(); err != nil {
-			log.Printf("locate beep: %v", err)
-		} else if ok {
-			log.Printf("locate: beeping")
-		}
 	case "block":
 		log.Printf("BLOCK: %d client(s) blocked: %v", len(x.S.Blocked), x.S.Blocked)
 		if err := ap.EnforceBlocked(x.S.Blocked); err != nil {
@@ -1364,9 +1308,6 @@ var detectedUplink string
 
 // switchPorts: UniFi port_idx -> OpenWrt netdev name for downlink Ethernet ports.
 var switchPorts map[int]string
-
-// locateBeepOn: -locate-beep.
-var locateBeepOn bool
 
 // syncUsers gives the AP the controller's device logins (Device
 // Authentication) as extra admin accounts.
@@ -1603,10 +1544,6 @@ func shapeReconcile(ap *openwrt.Client, s *openwrt.Snapshot) {
 // meshUplink: -mesh-uplink.
 var meshUplink bool
 
-// meshHelper: this binary's path when the daemon runs on the AP (-ap local),
-// for the watcher's "uow wire-probe"; empty otherwise.
-var meshHelper string
-
 // syncMesh gives the AP-side watcher the site's mesh SSID/PSK (system_cfg
 // mesh.essid + the vwire VAP's aaa.N.wpa.psk) and the 5 GHz radio.
 func syncMesh(ap *openwrt.Client, cfgPath string, apply bool) {
@@ -1638,7 +1575,7 @@ func syncMesh(ap *openwrt.Client, cfgPath string, apply bool) {
 	on := meshUplink && cfg["mesh.status"] == "enabled" && ssid != "" && psk != "" && radio != ""
 	// Mesh Parent in the UniFi (device mesh_uplink_1/2 -> mesh.serial1/2)
 	accept := openwrt.MeshAccept(cfg["mesh.serial1"], cfg["mesh.serial2"])
-	if err := ap.SyncMesh(on, ssid, psk, radio, accept, meshHelper); err != nil {
+	if err := ap.SyncMesh(on, ssid, psk, radio, accept); err != nil {
 		log.Printf("MESH FAILED: %v", err)
 		return
 	}
@@ -1647,7 +1584,7 @@ func syncMesh(ap *openwrt.Client, cfgPath string, apply bool) {
 		if len(accept) > 0 {
 			parent = "parent " + strings.TrimSpace(cfg["mesh.serial1"]+" "+cfg["mesh.serial2"])
 		}
-		log.Printf("MESH: wireless uplink armed on %s, %s (joins only when no cable is the uplink)", radio, parent)
+		log.Printf("MESH: wireless uplink armed on %s, %s (joins only when no wired br-lan port has link)", radio, parent)
 	}
 }
 
@@ -1880,15 +1817,12 @@ func ledWanted(x *device.Session) openwrt.LEDState {
 	return s
 }
 
-// ledIdle: -led-idle; ledRainbow: the running idle effect.
 var (
-	ledIdle      string
 	ledMapping   string
 	ledBlackout  string
 	ledLocate    string
 	activityLEDs *openwrt.LEDActivity
 	activityMode *string
-	ledRainbow   *openwrt.Rainbow
 )
 
 func ledUpdate(ap *openwrt.Client, x *device.Session) {
@@ -1921,25 +1855,11 @@ func ledUpdate(ap *openwrt.Client, x *device.Session) {
 	if ledShown != nil && *ledShown == w {
 		return
 	}
-	ledRainbow.Stop()
-	ledRainbow = nil
 	if err := ap.ShowSelectedLED(w, ledMapping); err != nil {
 		log.Printf("LED %s: %v", w, err)
 		return
 	}
 	ledShown = &w
-	// adopted and running (steady, lit, not Locate): the optional idle effect
-	idle := ledStarted && x.S.Adopted && !x.S.Locating && w.Blink == openwrt.Steady && w != openwrt.LEDDark
-	if ledIdle == "rainbow" && idle && ap.IsLocal() {
-		if leds, err := ap.SelectedLEDs(ledMapping); err == nil {
-			// one turn a minute, a 10 s fade from blue, at 50 % of the state's brightness
-			ledRainbow = openwrt.StartRainbow(leds, uint8(int(w.Brightness)/2), time.Minute, 10*time.Second)
-		}
-	}
-	if ledRainbow != nil {
-		infoLog.Printf("LED -> %s, fading into rainbow", w)
-		return
-	}
 	infoLog.Printf("LED -> %s", w)
 }
 
@@ -2092,10 +2012,6 @@ func roamAssist(ap *openwrt.Client, s *openwrt.Snapshot) {
 
 // Forget a previous path when the current snapshot cannot identify the gateway.
 func refreshPortMapping(s *openwrt.Snapshot) {
-	if s.SwitchJack(uplinkPort) {
-		// A swconfig jack can anchor numbering but is not a Linux netdev.
-		uplinkPort = ""
-	}
 	detectedUplink = s.UplinkPortName()
 	switchPorts = s.DownlinkPorts()
 }

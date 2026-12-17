@@ -479,61 +479,6 @@ func SpectrumRows(sp []SpectrumEntry) []map[string]any {
 	return rows
 }
 
-// ScanIface is the daemon's listen-only interface on a spare radio (the
-// OnHub's third radio: 2.4 + 5 GHz, one antenna, unused by OpenWrt's
-// config). Scanning there never takes a client radio off its channel
-// (docs/internals.md). The collector skips it (collectScript), so the UniFi
-// doesn't see an extra radio.
-const ScanIface = "uowscan0"
-
-// EnsureScanIface creates ScanIface on a radio that has no interface at all
-// (managed mode, never associated) and returns whether it exists.
-func (cl *Client) EnsureScanIface() bool {
-	out, err := cl.Run(`IF=` + ScanIface + `
-if [ -e /sys/class/net/$IF ]; then ip link set $IF up 2>/dev/null; echo ok; exit 0; fi
-used=" $(cat /sys/class/net/*/phy80211/name 2>/dev/null | tr '\n' ' ')"
-for d in /sys/class/ieee80211/*; do
-	p=$(basename $d)
-	case "$used" in *" $p "*) continue;; esac
-	iw phy $p interface add $IF type managed 2>/dev/null && ip link set $IF up 2>/dev/null && { echo ok; exit 0; }
-done
-echo none`)
-	return err == nil && strings.TrimSpace(string(out)) == "ok"
-}
-
-// ScanSpare runs one full scan on ScanIface: every band the spare radio
-// has, with the channel survey around it.
-func (cl *Client) ScanSpare() ([]BSS, []ChanSurvey, error) {
-	out, err := cl.Run("iw dev " + ScanIface + " survey dump; echo @@SCAN@@; iw dev " + ScanIface + " scan || { sleep 2; iw dev " + ScanIface + " scan; }; echo @@SURVEY@@; iw dev " + ScanIface + " survey dump")
-	if err != nil {
-		return nil, nil, fmt.Errorf("scan %s: %v (%s)", ScanIface, err, firstLine(string(out)))
-	}
-	before, rest, ok1 := strings.Cut(string(out), "@@SCAN@@")
-	scan, after, ok2 := strings.Cut(rest, "@@SURVEY@@")
-	if !ok1 || !ok2 {
-		return nil, nil, fmt.Errorf("scan %s: unexpected output", ScanIface)
-	}
-	return ParseScan(scan), SurveyDelta(ParseSurvey(before), ParseSurvey(after)), nil
-}
-
-// SplitBands sorts scan results by band (ng: 2.4 GHz, na: 5 GHz).
-func SplitBands(bss []BSS, sv []ChanSurvey, now time.Time) map[string]ScanResult {
-	res := map[string]ScanResult{}
-	for _, band := range []string{"ng", "na"} {
-		r := ScanResult{Band: band, Time: now}
-		for _, b := range bss {
-			if (b.Freq < 3000) == (band == "ng") && b.Freq > 0 && b.Freq < 5900 {
-				r.BSS = append(r.BSS, b)
-			}
-		}
-		r.Spectrum = Spectrum(sv, band)
-		if len(r.BSS) > 0 || len(r.Spectrum) > 0 {
-			res[band] = r
-		}
-	}
-	return res
-}
-
 // KeepSeen carries BSSes of an older result into a newer one when the new
 // scan missed them (a 46 ms dwell does, now and then) and they were seen
 // within keep. Their age keeps growing: the controller only lists rows

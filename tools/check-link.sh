@@ -6,39 +6,16 @@ interval=${INTERVAL:-10}
 case "$interval" in ''|*[!0-9]*) exit 2;; esac
 [ "$interval" -ge 1 ] && [ "$interval" -le 300 ] || exit 2
 usage() {
-	echo "Usage: sh $0 netdev DEVICE | switch SWITCH PORT" >&2
+	echo "Usage: sh $0 netdev DEVICE" >&2
 	exit 2
 }
-case "${1:-}" in
-netdev) [ "$#" = 2 ] || usage
-	case "$2" in ''|.|..|*/*) usage;; esac ;;
-switch) [ "$#" = 3 ] || usage
-	case "$3" in ''|*[!0-9]*) usage;; esac ;;
-*) usage ;;
-esac
+[ "$#" = 2 ] && [ "$1" = netdev ] || usage
+case "$2" in ''|.|..|*/*) usage;; esac
 
 sample() {
-	if [ "$1" = netdev ]; then
-		rx=$(cat "/sys/class/net/$2/statistics/rx_bytes") || return 1
-		tx=$(cat "/sys/class/net/$2/statistics/tx_bytes") || return 1
-		echo "$rx $tx"
-	else
-		swconfig dev "$2" port "$3" get mib | awk '
-			$1 == "RxGoodByte" && $2 == ":" { rx=$3 }
-			$1 == "TxByte" && $2 == ":" { tx=$3 }
-			END { if (rx !~ /^[0-9]+$/ || tx !~ /^[0-9]+$/) exit 1; print rx,tx }'
-	fi
-}
-
-observe_ports() {
-	[ "$1" = switch ] && [ -n "${OBSERVE_PORTS:-}" ] || return 0
-	for port in $OBSERVE_PORTS; do
-		case "$port" in ''|*[!0-9]*) continue;; esac
-		[ "$port" != "$3" ] || continue
-		if counters=$(sample switch "$2" "$port"); then
-			printf '%s %s\n' "$port" "$counters"
-		fi
-	done
+	rx=$(cat "/sys/class/net/$2/statistics/rx_bytes") || return 1
+	tx=$(cat "/sys/class/net/$2/statistics/tx_bytes") || return 1
+	echo "$rx $tx"
 }
 
 echo 'LLDP neighbours (local interface and remote port)'
@@ -98,12 +75,10 @@ resources
 date -u
 before=$(sample "$@") || { echo 'Initial byte counters unavailable' >&2; exit 1; }
 read -r start rest < /proc/uptime
-ports_before=$(observe_ports "$@")
 sleep "$interval"
 date -u
 after=$(sample "$@") || { echo 'Final byte counters unavailable' >&2; exit 1; }
 read -r finish rest < /proc/uptime
-ports_after=$(observe_ports "$@")
 resources
 stations
 awk -v start="$start" -v finish="$finish" -v before="$before" -v after="$after" 'BEGIN {
@@ -114,22 +89,3 @@ awk -v start="$start" -v finish="$finish" -v before="$before" -v after="$after" 
 	if (dt<=0 || rx<0 || tx<0) {print "Counter reset or invalid interval; repeat sample"; exit 1}
 	printf "%.2f seconds: RX %.0f bytes (%.3f Mbit/s), TX %.0f bytes (%.3f Mbit/s)\n",dt,rx,rx*8/dt/1000000,tx,tx*8/dt/1000000
 }'
-
-
-if [ "$1" = switch ] && [ -n "${OBSERVE_PORTS:-}" ]; then
-	printf '\nAdditional switch ports (bytes, read just after uplink samples)\n'
-	printf '%s\n---\n%s\n' "$ports_before" "$ports_after" | awk '
-		$0 == "---" { second=1; next }
-		NF != 3 { next }
-		!second { rx[$1]=$2; tx[$1]=$3; next }
-		{
-			seen[$1]=1
-			if (!($1 in rx) || $2<rx[$1] || $3<tx[$1]) {
-				printf "port %s: missing baseline or counter reset\n", $1
-				next
-			}
-			printf "port %s: RX %.0f bytes, TX %.0f bytes\n", $1, $2-rx[$1], $3-tx[$1]
-		}
-		END { for (port in rx) if (!(port in seen)) printf "port %s: missing final sample\n", port }
-	'
-fi

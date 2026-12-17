@@ -126,11 +126,3 @@ func TestBSSIDOfDevice(t *testing.T) {
 		}
 	}
 }
-
-func TestSplitBands(t *testing.T) {
-	res := SplitBands([]BSS{{BSSID: "a", Freq: 2412}, {BSSID: "b", Freq: 5745}, {BSSID: "c", Freq: 5180}},
-		[]ChanSurvey{{Freq: 2412, Active: 46, Busy: 23, Noise: -105}, {Freq: 5180, Active: 46, Busy: 0, Noise: -100}}, time.Unix(1, 0))
-	if len(res["ng"].BSS) != 1 || len(res["na"].BSS) != 2 || len(res["ng"].Spectrum) != 1 || res["ng"].Spectrum[0].Utilization != 50 || len(res["na"].Spectrum) != 1 {
-		t.Errorf("split: %+v", res)
-	}
-}
