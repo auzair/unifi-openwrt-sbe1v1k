@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Exercise the development service with local fixtures, without a controller.
+# Exercise the Askey service with local fixtures, without a controller.
 set -eu
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
@@ -64,7 +64,7 @@ echo uplink_port=lan1 > options
 reject 'Expected uplink_port=wan'
 reset
 start_service
-for arg in ./agent -telemetry-only=true U7PRO wan 'Example Guest=3' -profile-caps=true :2222; do has "$arg"; done
+for arg in ./agent -background-scan=true U7PRO wan 'Example Guest=3' -profile-caps=true :2222; do has "$arg"; done
 if grep -Eq '^-(apply|mesh-uplink|portal-listen|ft-relay|apply-snmp|snmp-temperature)(=true|$)' args.main; then
 	echo 'Management enabled by default' >&2; exit 1
 fi
@@ -76,19 +76,14 @@ reset
 printf '%s\n' discovery=1 discovery_from=192.0.2.10 > options
 start_service
 for arg in -discovery -discovery-from 192.0.2.10; do has "$arg"; done
-for setting_pair in apply=1 mesh_uplink=1 ft_relay=1 portal_listen=:8882 apply_snmp=1 snmp_temperature=1; do
-	reset
-	echo "$setting_pair" > options
-	reject 'Telemetry mode conflicts'
-done
-for setting_pair in mesh_uplink=1 ft_relay=1 portal_listen=:8882; do
-	reset
-	printf '%s\n' telemetry_only=0 "$setting_pair" > options
-	reject 'require apply=1'
-done
+reset
+echo apply=invalid > options
+reject 'Expected 0 or 1'
 reset
 cat > options <<'EOF'
-telemetry_only=0
+apply=0
+led_mapping=status:green
+plan_verbose=1
 profile_caps=0
 background_scan=0
 ssh_port=2223
@@ -99,10 +94,10 @@ inform_every=5
 inform_trace=1
 EOF
 start_service
-for arg in -telemetry-only=false -profile-caps=false -background-scan=false :2223 192.0.2.2 16384 5s -inform-trace=true; do has "$arg"; done
-! has -apply
+for arg in -led-mapping status:green -plan-verbose=true -profile-caps=false -background-scan=false :2223 192.0.2.2 16384 5s -inform-trace=true; do has "$arg"; done
+if has -apply; then echo "Unexpected provisioning" >&2; exit 1; fi
 reset
-printf '%s\n' telemetry_only=0 apply=1 > options
+printf '%s\n' apply=1 > options
 reject 'Provisioning recovery unavailable or pending'
 touch rollback recover
 chmod +x rollback recover
@@ -123,28 +118,24 @@ start_service
 for arg in -apply -mesh-uplink -ft-relay -portal-listen :8882 -apply-snmp -snmp-temperature -led-mapping status:green; do has "$arg"; done
 grep -Fxq ./mesh args.mesh
 reset
-printf '%s\n' telemetry_only=0 apply_snmp=1 snmp_temperature=1 > options
-start_service
-has -apply-snmp
-has -snmp-temperature
-! has -apply
-test ! -e args.mesh
-reset
 # A leftover config must never start SNMP or touch the stock service
-# in telemetry or preview mode.
+# with apply=0.
 logger() { :; }
 echo fixture > snmpd.conf
 touch snmpd
 printf '%s\n' '#!/bin/sh' 'echo "$1" >> stock-calls' > stock-snmpd
 chmod +x snmpd stock-snmpd
+# Boot recovery resets only apply. Leave the saved managed options in place.
+printf '%s\n' apply=0 mesh_uplink=1 ft_relay=1 portal_listen=:8882 apply_snmp=1 snmp_temperature=1 > options
 start_service
+has -background-scan=true
+test ! -e args.mesh
+if grep -Eq '^-(apply|mesh-uplink|portal-listen|ft-relay|apply-snmp|snmp-temperature)(=true|$)' args.main; then
+	echo 'Provisioning option survived rollback to preview' >&2; exit 1
+fi
 test ! -e args.snmp && test ! -e stock-calls || exit 1
 reset
-echo telemetry_only=0 > options
-start_service
-test ! -e args.snmp && test ! -e stock-calls || exit 1
-reset
-printf '%s\n' telemetry_only=0 apply_snmp=1 > options
+echo apply=1 > options
 start_service
 grep -Fxq ./snmpd args.snmp
 grep -Fxq ./snmpd.conf args.snmp

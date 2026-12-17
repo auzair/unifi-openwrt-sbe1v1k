@@ -49,9 +49,9 @@ if [ "$#" -eq 2 ]; then
 	free
 	df -k /overlay /tmp
 	uci set unifi-openwrt.main.apply=0
-    uci set unifi-openwrt.main.telemetry_only=1
-    for key in mesh_uplink ft_relay apply_snmp snmp_temperature; do uci set "unifi-openwrt.main.$key=0"; done
-    uci -q delete unifi-openwrt.main.portal_listen || true
+	uci -q delete unifi-openwrt.main.telemetry_only || true
+	for key in mesh_uplink mesh_downlink ft_relay apply_snmp snmp_temperature; do uci set "unifi-openwrt.main.$key=0"; done
+	uci -q delete unifi-openwrt.main.portal_listen || true
 	uci commit unifi-openwrt
 	sync
 	trap - EXIT

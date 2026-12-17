@@ -1,6 +1,6 @@
 # How OpenWrt readings reach UniFi
 
-For an adopted SBE1V1K in telemetry mode, start with the [collector](../internal/openwrt/collect.go), follow the values into [Snapshot.Fields](../internal/openwrt/unifi.go), then check [Session.Payload](../internal/device/session.go) for the report sent to the controller. A controller graph can combine several fields or compute a rate across reports.
+For an adopted SBE1V1K with `apply=0`, start with the [collector](../internal/openwrt/collect.go), follow the values into [Snapshot.Fields](../internal/openwrt/unifi.go), then check [Session.Payload](../internal/device/session.go) for the report sent to the controller. A controller graph can combine several fields or compute a rate across reports.
 
 ## System and Ethernet
 
@@ -19,7 +19,7 @@ For an adopted SBE1V1K in telemetry mode, start with the [collector](../internal
 
 | Report field | Source and interpretation |
 | --- | --- |
-| `radio_table`, `support_wifi6e` | OpenWrt wireless status, iwinfo and `iw dev` supply channel, width and active bands. Telemetry omits disabled radios and radios with no enabled BSS. Check for an active 6 GHz interface when 6E is missing. |
+| `radio_table`, `support_wifi6e` | OpenWrt wireless status, iwinfo and `iw dev` supply channel, width and active bands. Preview omits disabled radios and radios with no enabled BSS. Check for an active 6 GHz interface when 6E is missing. |
 | `nss`, MIMO, `is_11be` | The TX antenna mask from `iw phy` supplies the stream count. A mask of `0xf` has four set bits. Supported modes from iwinfo identify EHT capability. |
 | `radio_table_stats`, `athstats` | Survey deltas supply channel utilization. Check active channels, transmit power and station totals against the corresponding interface. |
 | `min_txpower`, `max_txpower`, `tx_power` | A 6 GHz iwinfo power list containing the sentinel `255` triggers a lookup of the regulatory maximum for the current frequency. A lower bound of zero in that case means unknown. Current transmit power is a separate reading. |

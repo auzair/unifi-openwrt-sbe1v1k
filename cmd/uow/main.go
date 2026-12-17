@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-// uow is the unifi-wrt telemetry daemon: it makes an OpenWrt access point
-// adopt into a UniFi controller as a UniFi AP model and reports the AP's
-// radios, clients and stats in the model's inform format. This fork rejects
-// -apply and requires -telemetry-only for a real OpenWrt AP.
+// uow adopts an OpenWrt access point into a UniFi controller and reports
+// its radios, clients and statistics. Runtime commands work in both builds.
+// Only develop can opt in to persistent provisioning with -apply.
 // It normally runs on the AP itself (-ap local, see /etc/init.d/unifi-openwrt);
 // without -ap it runs a made-up device for protocol testing.
 //
 // Safety:
-//   - controller configuration is kept in private agent state, never applied
-//     to OpenWrt by this build;
+//   - without -apply, provisioning is previewed and runtime commands still run;
 //   - Ubiquiti firmware upgrades are answered but never downloaded or applied;
 //   - a made-up device uses only a locally administered MAC (02:...);
 //   - optional read-only UniFi health check (GET) every -health-every;
@@ -92,9 +90,8 @@ func main() {
 	suggest := flag.Bool("suggest", false, "suggest the closest UniFi model for the AP (-ap) and exit")
 	profileCaps := flag.Bool("profile-caps", false, "report the real U7PG2's capability words (wifi/fw/radio caps); the translator clamps what the AP can't do")
 	wlanIDs := flag.String("wlan-ids", "", "map existing SSIDs to controller short IDs for telemetry, e.g. SSID=2")
-	apply := flag.Bool("apply", false, "apply controller settings (develop build only; automatic rollback)")
-	telemetryOnly := flag.Bool("telemetry-only", managementBuild, "report AP telemetry without changing OpenWrt configuration or runtime state")
-	flag.BoolVar(&applySNMP, "apply-snmp", false, "independently apply controller SNMP settings on the management IPv4 address")
+	apply := flag.Bool("apply", false, "provision OpenWrt settings (develop only, runtime commands always enabled)")
+	flag.BoolVar(&applySNMP, "apply-snmp", false, "configure SNMP even if the WLAN plan is blocked (requires -apply)")
 	flag.BoolVar(&snmpTemperature, "snmp-temperature", false, "expose local temperature JSON through the Net-SNMP extend MIB")
 	stopOnReset := flag.Bool("stop-on-reset", true, "exit after a setdefault (device removed) instead of going pending again")
 	stateDir := flag.String("state", "uow-state", "state directory (created mode 700)")
@@ -116,15 +113,14 @@ func main() {
 	if flag.NArg() != 0 {
 		log.Fatal("unexpected positional argument")
 	}
-	if *capabilities {
-		fmt.Printf("{\"management_build\":%t,\"default_telemetry_only\":true}\n", managementBuild)
-		return
-	}
-	readOnly := *doctor || *status || *temperatures || *dump != "" || *validate != "" || *suggest
-	mode := runMode{real: *apAddr != "" && !readOnly, telemetry: *telemetryOnly, apply: *apply,
+	mode := runMode{apply: *apply,
 		ft: *ftOn, mesh: meshUplink, snmp: applySNMP, temperature: snmpTemperature, portal: portalListen}
 	if err := mode.validate(); err != nil {
 		log.Fatal(err)
+	}
+	if *capabilities {
+		fmt.Printf("{\"management_build\":%t}\n", managementBuild)
+		return
 	}
 	forcedWLANIDs := map[string]string{}
 	for _, entry := range strings.Split(*wlanIDs, ",") {
@@ -256,7 +252,8 @@ func main() {
 		}
 	} else {
 		ap = openwrt.NewClient(apTarget(*apAddr, *apUser, *apKey, *apKH, *apPwFile))
-		ap.IncludeIdleRadios = !*telemetryOnly
+		// Keep Askey radio indexes stable in preview. Provisioning also needs idle radios.
+		ap.IncludeIdleRadios = *apply
 		defer ap.Close()
 		if snap, err = ap.Collect(); err != nil {
 			log.Fatalf("reading the AP: %v", err)
@@ -323,7 +320,7 @@ func main() {
 			Hostname: *hostname, Model: profile.Model, ModelDisplay: profile.Display},
 	}
 	if *apAddr == "local" {
-		currentStatus = &runtimeStatus{PID: os.Getpid(), Running: true, Apply: *apply, TelemetryOnly: *telemetryOnly, ManagementBuild: managementBuild, Adopted: x.S.Adopted, Phase: "waiting"}
+		currentStatus = &runtimeStatus{PID: os.Getpid(), Running: true, Apply: *apply, ManagementBuild: managementBuild, Adopted: x.S.Adopted, Phase: "waiting"}
 		writeRuntimeStatus()
 		defer func() { currentStatus.Running = false; writeRuntimeStatus() }()
 	}
@@ -338,9 +335,6 @@ func main() {
 		if err := x.S.Save(statePath); err != nil {
 			log.Fatal(err)
 		}
-	}
-	if *apply && *apAddr == "local" {
-		go syslogForwarder(x, *stateDir)
 	}
 	var portalReqs chan portalRequest
 	if portalListen != "" {
@@ -496,8 +490,9 @@ func main() {
 	lastHealth := time.Now()
 	x.RestoreFromMgmtCfg()
 	ledCfgPath = filepath.Join(*stateDir, "system_cfg.txt")
-	if ap != nil && *apply {
+	if ap != nil {
 		if ap.IsLocal() {
+			go syslogForwarder(x, *stateDir)
 			activityLEDs, err = openwrt.NewLEDActivity(*stateDir)
 			if err != nil {
 				log.Printf("LED activity: %v", err)
@@ -521,7 +516,7 @@ func main() {
 	if ap != nil && *apply {
 		loadACS(filepath.Join(*stateDir, "auto_channel.json"))
 	}
-	if ap != nil && !*telemetryOnly {
+	if ap != nil {
 		if _, err := os.Stat(filepath.Join(*stateDir, "system_cfg.txt")); err == nil {
 			syncAP(ap, filepath.Join(*stateDir, "system_cfg.txt"), *apply, api, base, x.S.InformURL, x.S.Blocked)
 		}
@@ -597,23 +592,24 @@ func main() {
 		if ok && !ledStarted {
 			ledStarted = true
 		}
-		if ap != nil && *apply {
+		// Runtime commands are independent of persistent provisioning.
+		if ap != nil {
 			for _, a := range next.Actions {
 				runAction(ap, x, a)
 			}
 		}
-		if ap != nil && !*telemetryOnly && (next.ConfigChanged || x.S.CfgVersion != cfgBefore) {
+		if ap != nil && (next.ConfigChanged || x.S.CfgVersion != cfgBefore) {
 			syncAP(ap, filepath.Join(*stateDir, "system_cfg.txt"), *apply, api, base, x.S.InformURL, x.S.Blocked)
 			lastBan = time.Time{} // a wifi reload drops hostapd's bans
 			scans.rrmSoon()       // ... and its neighbour lists
 		}
-		if ap != nil && *apply {
+		if ap != nil {
 			ledUpdate(ap, x)
 			if *backgroundScan && (!ap.IsLocal() || !belowAvailableMemory(*scanMinMemory)) {
 				scans.background(ap)
 			}
 		}
-		if ap != nil && *apply && len(x.S.Blocked) > 0 && time.Since(lastBan) >= openwrt.BanTime/3 {
+		if ap != nil && len(x.S.Blocked) > 0 && time.Since(lastBan) >= openwrt.BanTime/3 {
 			if err := ap.EnforceBlocked(x.S.Blocked); err != nil {
 				log.Printf("blocked clients: %v", err)
 			} else {
@@ -957,8 +953,8 @@ func syncAP(ap *openwrt.Client, cfgPath string, apply bool, api *unifiapi.Client
 		log.Printf("PROVISIONING DEFERRED: less than 16 MiB available RAM")
 		return
 	}
-	// Independent SNMP remains available when WLAN provisioning is refused.
-	if applySNMP {
+	// With -apply, the optional SNMP override also runs for a blocked WLAN plan.
+	if apply && applySNMP {
 		defer syncSNMP(ap, cfgPath)
 	}
 	r, err := plan(ap, cfgPath)
@@ -1007,7 +1003,7 @@ func syncAP(ap *openwrt.Client, cfgPath string, apply bool, api *unifiapi.Client
 		r.Ops = slices.DeleteFunc(r.Ops, isNetOp)
 		r.Notes = append(r.Notes, "network: these IP settings cut the AP off from the controller before and were rolled back: not applied again (give the AP a fixed IP in the UniFi, or put a DHCP server on its network)")
 		sig = ""
-	} else if err == nil {
+	} else if apply && err == nil {
 		os.Remove(refused) // the controller wants something else now
 	}
 	mode := "log-only, not applied"
@@ -1347,7 +1343,6 @@ var guestCfgPath string
 // syncGuest installs the controller's guest-network restrictions on the AP's
 // guest interfaces (nftables bridge table unifi_guest), or removes them.
 func syncGuest(ap *openwrt.Client, cfgPath string, apply bool) {
-	guestCfgPath = cfgPath
 	b, err := os.ReadFile(cfgPath)
 	if err != nil {
 		return
@@ -1369,6 +1364,7 @@ func syncGuest(ap *openwrt.Client, cfgPath string, apply bool) {
 		log.Printf("GUEST (log-only): guest interfaces %v", ifs)
 		return
 	}
+	guestCfgPath = cfgPath
 	if err := ap.SetGuest(ifs, g); err != nil {
 		log.Printf("GUEST FAILED: %v", err)
 		return

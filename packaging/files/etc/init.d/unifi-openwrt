@@ -1,6 +1,6 @@
 #!/bin/sh /etc/rc.common
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Development service. Existing installations retain telemetry defaults.
+# Runtime commands are enabled. Provisioning requires apply=1 and recovery.
 
 START=99
 STOP=10
@@ -28,8 +28,7 @@ start_service() {
 	[ -n "$inform_url" ] || { echo 'unifi-openwrt: inform_url is required' >&2; return 1; }
 	[ -x /usr/bin/uow ] || { echo 'unifi-openwrt: binary is missing' >&2; return 1; }
 	[ "$uplink_port" = wan ] || { echo 'Expected uplink_port=wan' >&2; return 1; }
-	local telemetry_only apply portal_listen mesh_uplink apply_snmp ft_relay
-    config_get telemetry_only main telemetry_only 1
+	local apply portal_listen mesh_uplink apply_snmp ft_relay
     config_get apply main apply 0
     config_get portal_listen main portal_listen ''
     config_get mesh_uplink main mesh_uplink 0
@@ -37,22 +36,10 @@ start_service() {
     config_get ft_relay main ft_relay 0
     local snmp_temperature
     config_get snmp_temperature main snmp_temperature 0
-    case "$telemetry_only:$apply:$mesh_uplink:$apply_snmp:$ft_relay:$snmp_temperature" in
-        [01]:[01]:[01]:[01]:[01]:[01]) ;;
+    case "$apply:$mesh_uplink:$apply_snmp:$ft_relay:$snmp_temperature" in
+        [01]:[01]:[01]:[01]:[01]) ;;
         *) echo 'Expected 0 or 1 for operating-mode settings' >&2; return 1;;
     esac
-    if [ "$telemetry_only" = 1 ] && { [ "$apply:$mesh_uplink:$apply_snmp:$ft_relay:$snmp_temperature" != '0:0:0:0:0' ] || [ -n "$portal_listen" ]; }; then
-        echo 'Telemetry mode conflicts with management options' >&2
-        return 1
-    fi
-    if [ "$apply" != 1 ] && { [ "$mesh_uplink:$ft_relay" != '0:0' ] || [ -n "$portal_listen" ]; }; then
-        echo 'Portal, mesh and FT require apply=1' >&2
-        return 1
-    fi
-    if [ "$snmp_temperature" = 1 ] && [ "$apply:$apply_snmp" = '0:0' ]; then
-        echo 'SNMP temperature requires apply or apply_snmp' >&2
-        return 1
-    fi
     if [ "$apply" = 1 ]; then
         [ -x /usr/libexec/uow-rollback ] && [ -x /etc/rc.d/S17unifi-openwrt-recover ] &&
             [ ! -e /etc/unifi-openwrt/rollback/pending ] || {
@@ -70,8 +57,9 @@ start_service() {
     config_get hw_caps main hw_caps 0
     case "$ssh_port:$hw_caps" in *[!0-9:]*) echo 'Invalid adoption port or hardware capabilities' >&2; return 1;; esac
     [ -n "$ssh_port" ] && [ "$ssh_port" -ge 1 ] && [ "$ssh_port" -le 65535 ] && [ -n "$hw_caps" ] || return 1
-    local option value flag
-    for option in profile_caps background_scan plan_verbose force_11k ft_verbose; do
+    local option value flag booleans
+    booleans='profile_caps background_scan plan_verbose force_11k ft_verbose'
+    for option in $booleans; do
         case "$option" in profile_caps|background_scan) value=1;; *) value=0;; esac
         config_get value main "$option" "$value"
         case "$value" in 0|1) ;; *) echo "Invalid boolean $option" >&2; return 1;; esac
@@ -88,21 +76,23 @@ start_service() {
 	procd_set_param command /usr/bin/uow \
 		-ap local -mac "$mac" -model "$model" -hostname "$hostname" \
 		-url "$inform_url" -state "$state_dir" -uplink-port "$uplink_port" \
-		-wlan-ids "$wlan_ids" -telemetry-only=$([ "$telemetry_only" = 1 ] && echo true || echo false) \
+		-wlan-ids "$wlan_ids" \
 		-health-every 0 -ssh-listen ":$ssh_port" -hw-caps "$hw_caps" \
 		-history-keep "$history_keep" -inform-every "${inform_every}s" \
 		-inform-trace=$([ "$inform_trace" = 1 ] && echo true || echo false)
-    [ "$apply" = 1 ] && procd_append_param command -apply
-    [ "$mesh_uplink" = 1 ] && procd_append_param command -mesh-uplink
-    [ "$ft_relay" = 1 ] && procd_append_param command -ft-relay
-    [ "$apply_snmp" = 1 ] && procd_append_param command -apply-snmp
-    [ "$snmp_temperature" = 1 ] && procd_append_param command -snmp-temperature
-    [ -z "$portal_listen" ] || procd_append_param command -portal-listen "$portal_listen"
+    # Boot recovery clears apply. Saved provisioning options must stay dormant.
+    if [ "$apply" = 1 ]; then
+        procd_append_param command -apply
+        [ "$mesh_uplink" = 1 ] && procd_append_param command -mesh-uplink
+        [ "$ft_relay" = 1 ] && procd_append_param command -ft-relay
+        [ "$apply_snmp" = 1 ] && procd_append_param command -apply-snmp
+        [ "$snmp_temperature" = 1 ] && procd_append_param command -snmp-temperature
+        [ -z "$portal_listen" ] || procd_append_param command -portal-listen "$portal_listen"
+    fi
     [ -z "$console" ] || procd_append_param command -console "$console"
-    for option in profile_caps background_scan plan_verbose force_11k ft_verbose; do
+    for option in $booleans; do
         case "$option" in profile_caps|background_scan) value=1;; *) value=0;; esac
         config_get value main "$option" "$value"
-        case "$value" in 0|1) ;; *) echo "Invalid boolean $option" >&2; return 1;; esac
         flag=$(echo "$option" | tr _ -)
         procd_append_param command "-$flag=$([ "$value" = 1 ] && echo true || echo false)"
     done
@@ -128,7 +118,7 @@ start_service() {
         procd_close_instance
     fi
 	# SNMP as the UniFi configures it (the daemon writes the config)
-	if [ "$telemetry_only" = 0 ] && { [ "$apply" = 1 ] || [ "$apply_snmp" = 1 ]; } &&
+	if [ "$apply" = 1 ] &&
 	   [ -s /etc/unifi-openwrt/snmpd.conf ] && [ -x /usr/sbin/snmpd ]; then
 		# OpenWrt's own snmpd service would hold port 161 with its default
 		# config (community "public"), so the UniFi's settings never apply

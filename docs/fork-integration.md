@@ -4,9 +4,9 @@ This integration combines the outstanding improvements identified in the Decembe
 
 ## Operating modes
 
-`main` requires telemetry mode for a real AP and rejects configuration application, portal, mesh uplink, FT relay and SNMP configuration. Telemetry still saves adoption state and controller replies in the private agent directory. Diagnostics and runtime status are available without enabling configuration control.
+Both branches default to `apply=0` and preview proposed settings. UniFi can reboot the AP, disconnect and block clients, request scans, control LEDs and request encrypted syslog forwarding. Background scanning and neighbor reports work in preview. The agent saves adoption state and controller replies in its private directory.
 
-`develop` enables optional management. Both its CLI and OpenWrt service default to telemetry. Management requires explicit telemetry opt-out, with `apply` required for provisioning, runtime controller actions, portal, mesh and FT. Independent SNMP management is a separate explicit option. Firmware upgrades remain refused. Existing OpenWrt-disabled radios remain disabled and hidden in either mode.
+Only `develop` accepts `apply=1`. Portal, mesh uplink, FT relay and SNMP options require provisioning. Both branches refuse UniFi firmware images and omit radios disabled in OpenWrt.
 
 The common code contains the planners and platform implementations. The build policy in `cmd/uow/mode.go`, service validation and CLI checks determine what a branch can execute. LuCI reads build capabilities and makes management controls unavailable for main builds. A missing capabilities response also leaves those controls unavailable.
 
@@ -26,13 +26,13 @@ The source documentation and copyright notices remain with the imported code. Hi
 
 - aidanrigoni's `adopted-real-stats` commit `7e89b04fb904f70899011395dbc0283fd1f5ecaf` predates our upstream #35. This integration credits that work and retains our existing fallback behavior, which never fills gaps in a real measured snapshot with sample statistics. The explicit `rpcd-mod-iwinfo` dependency was also already present here.
 - The SSH adoption improvements in that fork are covered by current upstream's adoption allowlist and inform-address migration. The current implementation is retained.
-- mucnet's background scan setting and memory guard cover aidanrigoni's scan toggle. Both `-background-scan` and the compatibility spelling `-bg-scan` work. Telemetry never starts scans.
+- mucnet's background scan setting and memory guard cover aidanrigoni's scan toggle. Both `-background-scan` and the compatibility spelling `-bg-scan` work. Disabling background scans leaves controller-requested scans available.
 - The three forks from dohun0310, Lukas-Heiligenbrunner and Kelon5212001 already have their relevant patches in the upstream base. The other thirteen forks contributed no unique changes at the reviewed heads. No duplicate patches were added.
 - Physical port numbering is now shared by the device report, LLDP and configuration planner. The reproduced girthub discrepancy is corrected. A regression test moves the gateway among jacks and checks that every reported port, downlink plan and LLDP entry keeps the same physical identity.
 - Port VLANs use the Linux bridge planner on the Askey Ethernet interfaces. Unsupported hardware switch layouts block provisioning.
 - Persistent rollback is retained alongside girthub's network-before-Wi-Fi reload ordering. IP/DNS-only changes do not acquire an unnecessary Wi-Fi reload.
 - RADIUS dynamic VLANs honor an explicit uplink.
-- Idle enabled radios can retain board-derived capabilities in development management mode. Telemetry keeps this fork's policy of omitting empty radios. Radios explicitly disabled in OpenWrt are always omitted.
+- Idle enabled radios can retain board-derived capabilities in `develop` provisioning mode. Preview omits empty radios. Radios explicitly disabled in OpenWrt are always omitted.
 - Existing Askey Ethernet speed capabilities, 4×4 radio reporting, EHT fields, WAN/gateway LLDP filtering, the 6 GHz transmit-power sentinel fix and measured adopted statistics remain in place.
 - The doctor adds SBE1V1K checks for `wan`/`lan1`–`lan3`, installed Wi-Fi packages, visible hostapd ubus objects/control sockets and WAN neighbors advertising the default gateway. It reads these sources without changing them.
 - The earlier agent’s portal serialization avoids concurrent mutation of session state by HTTP handlers and the inform loop.
@@ -43,7 +43,7 @@ The project retains its SBE1V1K package name, module path, U7PRO default and ARM
 
 Core APK and LuCI APK tooling are included separately. `tools/get-apk.sh` retrieves a host apk-tools 3 binary from Alpine and checks the package control/data hashes against the downloaded index. `APK_STATIC_VER` can pin a version; otherwise the current version listed in the index is selected. Package verification and SHA-256 checksums are required before installing artifacts.
 
-Upgrade preflight refuses pending rollback work, stops the agent before replacement and returns the agent's own service settings to telemetry. It does not edit wireless or network configuration. Persistent recovery helpers are included, but their boot service is enabled automatically only for a management-capable build. The daemon refuses OpenWrt provisioning when required recovery support is unavailable.
+Upgrade preflight refuses pending rollback work, stops the agent before replacement and resets provisioning to `apply=0`. Runtime commands remain enabled when the service starts. It does not edit wireless or network configuration. Persistent recovery helpers are included, but their boot service is enabled automatically only for a management-capable build. The daemon refuses OpenWrt provisioning when required recovery support is unavailable.
 
 Fork-specific automatic upstream merges and release identities were not copied into our automation. CI uses this project's checks on main and develop, including the LuCI regression tests. Versions are not advanced by this integration. Mainline upstream pull requests remain separate from this integration.
 
@@ -65,7 +65,7 @@ These tests do not establish new Askey hardware validation for mesh failover, En
 
 The current U7PRO compatibility identity and stock UniFi renderer still determine whether wired clients appear beneath additional AP ports and whether upstream edges animate. The imported features do not establish a new end-to-end topology result. AirView remains unavailable, and temperature support is local diagnostics rather than a new UniFi panel.
 
-Development validation also passed formatting, module verification, vet and the
+Before the switch to `apply=0`, development validation also passed formatting, module verification, vet and the
 complete Linux Go test suite. The CLI/service matrix covered telemetry defaults,
 preview, provisioning, portal, mesh, FT, independent SNMP, conflicting options and
 missing recovery support. The installer fixture caught an SSH-script quoting

@@ -17,7 +17,6 @@ import (
 const runtimeStatusPath = "/var/run/unifi-openwrt.status.json"
 
 type runtimeStatus struct {
-	TelemetryOnly       bool      `json:"telemetry_only"`
 	ManagementBuild     bool      `json:"management_build"`
 	PID                 int       `json:"pid"`
 	Running             bool      `json:"running"`

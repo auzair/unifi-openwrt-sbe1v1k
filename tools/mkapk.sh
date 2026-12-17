@@ -49,7 +49,7 @@ export pkgname="'$pkg'"'
 cp "$work/pre-install" "$work/pre-upgrade"
 for s in pre-install pre-upgrade post-install post-upgrade pre-deinstall post-deinstall; do sh -n "$work/$s" || die "bad $s script"; done
 
-# Include only the disabled example configuration and the telemetry service.
+# Include only the disabled example configuration and the Askey service.
 r=$work/root
 mkdir -p "$r/usr/libexec" "$r/usr/bin" "$r/etc/init.d" "$r/etc/config" "$r/lib/upgrade/keep.d" "$r/lib/apk/packages"
 install -m 755 packaging/files/etc/init.d/unifi-openwrt "$r/etc/init.d/unifi-openwrt"

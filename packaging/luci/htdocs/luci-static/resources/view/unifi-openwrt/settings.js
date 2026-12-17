@@ -9,15 +9,26 @@ return view.extend({
 	load: function() { return callModels().catch(function() { return {}; }); },
 	render: function(catalog) {
 		var m = new form.Map('unifi-openwrt', _('UniFi OpenWrt'),
-			_('Telemetry mode leaves OpenWrt in control. Management requires a development build and explicit opt-in.'));
+			_('Even with configuration preview, UniFi can reboot this AP, disconnect or block clients, run RF scans, control LEDs, update neighbour reports and forward logs. Only develop can apply OpenWrt settings.'));
 		var s = m.section(form.NamedSection, 'main', 'unifi', _('Local settings'));
 		s.tab('general', _('General'));
 		s.tab('features', _('Features'));
 		s.tab('wireless', _('Wireless'));
 		s.tab('advanced', _('Advanced'));
 		var management = catalog && catalog.management_build === true;
-		var control = ['apply','portal_listen','apply_snmp','snmp_temperature','ft_relay','mesh_uplink','mesh_downlink','background_scan','scan_min_memory_mib','force_11k','ft_verbose','led_locate','led_blackout','led_mapping','wlan_vlan_map','plan_verbose'];
-		function restrict(f, key) { if (control.indexOf(key) >= 0) { f.readonly = !management; f.depends(key === 'mesh_downlink' ? {telemetry_only: '0', mesh_uplink: '0'} : {telemetry_only: '0'}); } return f; }
+		var provisioning = ['portal_listen', 'apply_snmp', 'snmp_temperature', 'ft_relay', 'mesh_uplink', 'ft_verbose'];
+		function restrict(f, key) {
+			if (provisioning.indexOf(key) >= 0) {
+				f.readonly = !management;
+				f.depends({apply: '1'});
+			} else if (key === 'mesh_downlink') {
+				f.readonly = !management;
+				f.depends({mesh_uplink: '0'});
+			} else if (key === 'apply' || key === 'wlan_vlan_map' || key === 'force_11k') {
+				f.readonly = !management;
+			}
+			return f;
+		}
 		function flag(tab, key, title, description, initial) {
 			var f = s.taboption(tab, form.Flag, key, title, description);
 			f.default = initial ? '1' : '0'; f.rmempty = false;
@@ -44,17 +55,16 @@ return view.extend({
 		});
 		if (!count) { model.description = _('Model catalogue unavailable. Enter an existing model code; verify the RPC service in Diagnostics.'); model.value('U7PRO', 'U7PRO'); }
 		value('general', 'hostname', _('Local device name'), _('Optional name before the controller assigns one.'), null);
-		var telemetry = flag('general', 'telemetry_only', _('Telemetry only'), _('Report hardware and clients while preserving OpenWrt configuration.'), true); telemetry.readonly = !management;
 		value('general', 'wlan_ids', _('WLAN ID mapping'), _('Optional SSID=ID pairs for existing WLANs.'), null);
 		value('advanced', 'state_dir', _('Agent state directory'), _('Private adoption state and controller replies.'), '/etc/unifi-openwrt/state');
 		flag('general', 'apply', _('Apply UniFi configuration'), _('Leave this off to keep reporting to UniFi while you review proposed changes in Diagnostics. Turn it on to let UniFi update supported OpenWrt settings such as WLANs, radio settings and VLAN bridges. Applying changes can briefly interrupt Wi-Fi or network access. Use a wired management connection.'), false);
 		value('features', 'portal_listen', _('Guest portal listener'), _('Optional redirect endpoint, for example :8882. Requires Apply UniFi configuration.'), null);
-		flag('features', 'apply_snmp', _('Manage SNMP independently'), _('Requires an installed SNMP agent and explicit controller credentials.'), false);
+		flag('features', 'apply_snmp', _('Apply SNMP even if the WLAN plan is blocked'), _('Requires an installed SNMP agent and explicit controller credentials.'), false);
 		flag('features', 'snmp_temperature', _('SNMP temperature extension'), _('Expose available hardware temperature sensors via the optional SNMP extension.'), false);
 		flag('wireless', 'profile_caps', _('Report adopted model capabilities'), _('UniFi uses the selected model’s advertised capabilities to decide which controls to show. Enabling this can expose additional Wi-Fi or radio settings. OpenWrt still applies only settings supported by its radios and software. Use the default unless you are troubleshooting missing or misleading controller options.'), true);
 		flag('wireless', 'ft_relay', _('Fast roaming relay'), _('Supports compatible 802.11r configuration. See Diagnostics for hostapd capabilities.'), false);
 		flag('wireless', 'mesh_uplink', _('Mesh Connect'), _('Allows this AP to connect to a compatible UniFi Mesh Parent over Wi-Fi when all wired br-lan ports have been down for 20 seconds. Even a connected LAN client prevents failover. Also enable Mesh Connect for this AP in UniFi Network.'), false);
-		var parentMesh = flag('wireless', 'mesh_downlink', _('Mesh Parent (experimental)'), _('Keep this AP connected by Ethernet. Enable site meshing and Mesh Parent for this AP in UniFi Network. Turn off Mesh Connect here. When UniFi sends a mesh downlink configuration, the provisioning preview lists a hidden 5 GHz network. Applying that configuration lets a test AP connect to the native LAN over WDS. For this test, connect the child and its clients to the native LAN.'), false);
+		flag('wireless', 'mesh_downlink', _('Mesh Parent (experimental)'), _('Keep this AP connected by Ethernet. Enable site meshing and Mesh Parent for this AP in UniFi Network. Turn off Mesh Connect here. When UniFi sends a mesh downlink configuration, the provisioning preview lists a hidden 5 GHz network. Applying that configuration lets a test AP connect to the native LAN over WDS. For this test, connect the child and its clients to the native LAN.'), false);
 		flag('wireless', 'background_scan', _('Background RF scanning'), _('Periodically looks for nearby access points to populate Wi-Fi neighbour reports. Background scans skip radios serving clients or a mesh uplink and pause when available RAM falls below the configured limit.'), true);
 		var scanMemory = value('wireless', 'scan_min_memory_mib', _('Minimum available RAM for background scans (MiB)'), _('Leave at 16 MiB for normal operation. Lower this only if background scans are repeatedly skipped and the AP is stable under load. A value of 0 disables the memory check for background scans. The separate provisioning memory check still applies.'), '16');
 		scanMemory.datatype = 'uinteger';

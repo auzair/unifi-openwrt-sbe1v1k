@@ -52,6 +52,13 @@ refuse "$fixture/test.config" 'Expected an Askey'
 echo askey,sbe1v1k > "$fixture/tmp/sysinfo/board_name"
 refuse "$example" 'Expected enabled=1'
 
+sed "s/apply '0'/apply 'invalid'/" "$fixture/test.config" > "$fixture/invalid.config"
+refuse "$fixture/invalid.config" 'Expected apply=0 or apply=1'
+if ! "$binary" -capabilities | grep -q '"management_build":true'; then
+	sed "s/apply '0'/apply '1'/" "$fixture/test.config" > "$fixture/apply.config"
+	refuse "$fixture/apply.config" 'only available on develop'
+fi
+
 # Exercise both installer paths against a simulated legacy SSH installation.
 legacy=$fixture/usr/bin/unifi-wrt
 init=$fixture/etc/init.d/unifi-openwrt

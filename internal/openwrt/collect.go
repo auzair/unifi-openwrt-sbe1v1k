@@ -5,7 +5,7 @@
 // a UniFi AP inform. Nothing here is specific to one device: radios and
 // interfaces are discovered.
 //
-// Read-only: this package never changes the AP.
+// Collection is read-only. Runtime commands and provisioning use separate methods.
 package openwrt
 
 import (
@@ -55,7 +55,7 @@ func NewTarget(addr, user, key, knownHosts, pwFile string) (Target, error) {
 }
 
 type Client struct {
-	// IncludeIdleRadios preserves enabled radios awaiting their first WLAN in management mode.
+	// IncludeIdleRadios preserves enabled radios awaiting their first WLAN during provisioning.
 	IncludeIdleRadios bool
 	t                 Target
 	mu                sync.Mutex

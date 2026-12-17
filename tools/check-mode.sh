@@ -17,20 +17,15 @@ reject() {
 	esac
 }
 
-"$binary" -models -ap local -telemetry-only -ft-relay=false >/dev/null
-"$binary" -models -ap local -telemetry-only -wlan-ids 'Example=2,Example Guest=3' >/dev/null
-reject 'unexpected positional argument' unknown-subcommand
-reject 'bad -wlan-ids mapping' -ap local -telemetry-only -wlan-ids 'Example=0'
 accept() { "$binary" -models -ap local "$@" >/dev/null; }
 accept
-accept -telemetry-only=false
-accept -telemetry-only=false -apply
-accept -telemetry-only=false -apply -mesh-uplink -ft-relay -portal-listen :8882
-accept -telemetry-only=false -apply-snmp -snmp-temperature
-for option in -apply -mesh-uplink -ft-relay -portal-listen=:8882 -apply-snmp -snmp-temperature; do
-    reject 'telemetry-only conflicts' -ap local -telemetry-only "$option"
+accept -apply=0
+accept -apply=false -wlan-ids 'Example=2,Example Guest=3' -background-scan=true
+reject 'unexpected positional argument' unknown-subcommand
+reject 'bad -wlan-ids mapping' -ap local -wlan-ids 'Example=0'
+for option in -mesh-uplink -ft-relay -portal-listen=:8882 -apply-snmp -snmp-temperature; do
+	reject 'apply is required' -ap local "$option"
 done
-for option in -mesh-uplink -ft-relay -portal-listen=:8882; do
-    reject 'apply is required' -ap local -telemetry-only=false "$option"
-done
+accept -apply=1
+accept -apply -mesh-uplink -ft-relay -portal-listen :8882 -apply-snmp -snmp-temperature
 echo 'Development mode checks passed'

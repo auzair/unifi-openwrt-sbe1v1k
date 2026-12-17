@@ -25,7 +25,7 @@ Verify country matches the installation location before enabling wireless provis
 
 ## Controller and monitoring tests
 
-Run LED and Locate tests separately on an isolated `develop` AP with management and apply explicitly enabled. In telemetry mode, confirm that controller commands leave the LEDs unchanged.
+On either branch, use an isolated AP with `apply=0`. Verify that a controller change appears in the preview and leaves the wireless, system and network configurations unchanged. Runtime commands can interrupt service. Test Reconnect, Block and Unblock on a dedicated client, then check LED and Locate operations.
 
 | Test | Expected outcome |
 |---|---|
@@ -53,11 +53,14 @@ lldpctl -f json0
 
 Disable inform tracing after the test. Compare the bridge members with the physical jack labels.
 
-## SNMP (optional independent feature)
+## SNMP on develop
+
+Use an isolated AP already approved for `apply=1` after reviewing its entire plan. SNMP requires provisioning. The optional `apply_snmp=1` allows SNMP updates even when the WLAN plan is blocked.
 
 Install the supported SNMP package, e.g. `apk add snmpd-ssl`, and ensure no competing daemon is listening. Enable SNMP in the controller, accepting the configured community literally. Prefer a unique monitoring community or SNMPv3; do not expose UDP 161 to untrusted networks.
 
 ```sh
+[ "$(uci -q get unifi-openwrt.main.apply)" = 1 ] || exit 1
 uci set unifi-openwrt.main.apply_snmp=1
 uci set unifi-openwrt.main.snmp_temperature=1
 uci commit unifi-openwrt
@@ -101,6 +104,6 @@ Record association, data forwarding and controller topology individually. Record
 
 ## Recovery and CI
 
-If behavior regresses, stop provisioning via local wired access, set `apply=0`, restart the service and reinstall the previous known-good APK (using `apk add --allow-untrusted --force-old-apk` if needed). Restore the backup only if required and with local recovery access. Verify adoption and management before resuming.
+If behavior regresses, stop provisioning via local wired access, clear portal, mesh uplink, FT and SNMP options, set `apply=0`, restart the service and reinstall the previous known-good APK (using `apk add --allow-untrusted --force-old-apk` if needed). Restore the backup only if required and with local recovery access. Verify adoption and management before resuming.
 
 Run `sh tools/check.sh` on Linux and `node tools/test-luci.js`. Run `go test -race ./...` on a supported native architecture. Record any skipped checks and distinguish offline results from tests on the AP.

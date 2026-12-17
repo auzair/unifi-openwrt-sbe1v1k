@@ -22,7 +22,7 @@ git diff refs/remotes/review/main HEAD -- cmd/uow internal/device internal/openw
 
 Review changes to the following behaviors before importing a patch.
 
-- **Mode selection.** Check the CLI, service and LuCI together. Keep `main` telemetry-only and require explicit opt-in for management on `develop`. Preserve rollback and firmware-upgrade refusals.
+- **Mode selection.** Check the CLI, service and LuCI together. Check that `apply=0` previews provisioning and accepts runtime commands on both branches. Only `develop` can enable `apply=1`. Preserve rollback and firmware-upgrade refusals.
 - **Adopted reports.** Compare measured system and radio data through serialization. Simulator values must stay confined to simulated reports.
 - **Wireless.** Check disabled and idle radios, WLAN IDs, 6 GHz power limits and EHT capability against the [field map](field-map.md).
 - **Ethernet.** Keep physical port numbering stable when the uplink changes. Check supported speeds, bridge learning and the LLDP gateway filter independently.

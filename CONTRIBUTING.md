@@ -1,6 +1,6 @@
 # Contributing to the SBE1V1K fork
 
-Keep `main` telemetry-only. On `develop`, retain telemetry defaults and require explicit opt-in for management. Run `sh tools/check.sh` on Linux. Include a synthetic regression test for changes to the report, port mapping or service behavior. The following general guidance comes from the upstream project.
+Keep runtime commands and configuration preview available with `apply=0` on both branches. Only `develop` may accept `apply=1`. Run `sh tools/check.sh` on Linux. Include a synthetic regression test for changes to the report, port mapping or service behavior. The following general guidance comes from the upstream project.
 
 Issues and pull requests are welcome. The project has been tested on a few
 devices only, so a report from another device helps as much as code.
